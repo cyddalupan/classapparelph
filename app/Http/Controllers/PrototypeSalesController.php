@@ -7402,6 +7402,90 @@ $services = json_decode($sale->services, true);
      * kasama kung SINO ang nag-submit at kailan. Walang ginagalaw na data;
      * approve/reject ay nasa sale page pa rin (hindi duplikado dito).
      */
+    /**
+     * (2026-12-09, Andrew) DRAFT — Settings para sa Collection Rules.
+     *
+     * Hanggang dito lang: ipinapakita ang kasalukuyang settings, ang preview ng
+     * mga naaapektuhan, at ang dry-run listahan. WALANG notification na
+     * ipinapadala at WALANG lock — kahit naka-ON ang toggle, walang tumatakbo
+     * dahil wala pang automation command.
+     */
+    public function collectionRules(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user || ((int) $user->id !== 1 && !$user->isAdmin())) {
+            abort(403, 'Collection rules ay para sa admin muna.');
+        }
+
+        $snapshot = \App\Services\CollectionRulesService::snapshot();
+        $saved = $request->session()->pull('cr_saved', false);
+
+        if ($request->isMethod('post')) {
+            $data = $request->validate([
+                'is_active' => 'nullable|boolean',
+                'dry_run' => 'nullable|boolean',
+                'notify_after_days' => 'required|integer|min:1|max:120',
+                'notify_repeat_days' => 'required|integer|min:1|max:120',
+                'notify_hour' => 'required|integer|min:0|max:23',
+                'basis' => 'required|in:percent_of_total,percent_of_unpaid,flat_amount',
+                'enforcement' => 'required|in:warn,block',
+                'thresholds_json' => 'nullable|string',
+            ]);
+
+            $thresholds = [];
+            $raw = json_decode((string) ($data['thresholds_json'] ?? '[]'), true);
+            if (is_array($raw)) {
+                foreach ($raw as $t) {
+                    if (!is_array($t)) {
+                        continue;
+                    }
+                    $thresholds[] = [
+                        'day' => max(1, (int) ($t['day'] ?? 0)),
+                        'percent' => max(0, min(100, (int) ($t['percent'] ?? 0))),
+                        'amount' => max(0, (float) ($t['amount'] ?? 0)),
+                    ];
+                }
+            }
+            usort($thresholds, fn ($a, $b) => $a['day'] <=> $b['day']);
+            if (empty($thresholds)) {
+                $thresholds = \App\Services\CollectionRulesService::DEFAULTS['thresholds'];
+            }
+
+            $payload = [
+                'is_active' => $request->boolean('is_active'),
+                'dry_run' => $request->boolean('dry_run'),
+                'notify_after_days' => (int) $data['notify_after_days'],
+                'notify_repeat_days' => (int) $data['notify_repeat_days'],
+                'notify_hour' => (int) $data['notify_hour'],
+                'basis' => $data['basis'],
+                'enforcement' => $data['enforcement'],
+                'thresholds' => json_encode($thresholds),
+                'updated_by' => $user->id,
+                'updated_at' => now(),
+            ];
+
+            $exists = \DB::table('collection_rules_settings')->orderBy('id')->first();
+            if ($exists) {
+                \DB::table('collection_rules_settings')->where('id', $exists->id)->update($payload);
+            } else {
+                $payload['created_at'] = now();
+                \DB::table('collection_rules_settings')->insert($payload);
+            }
+
+            // Redirect-after-POST para hindi maulit ang save sa refresh
+            // (at hindi na kailangang i-handle ang double submit).
+            return redirect()
+                ->route('sales.prototype.collection-rules')
+                ->with('cr_saved', true);
+        }
+
+        return view('sales.prototype.collection-rules', [
+            'snapshot' => $snapshot,
+            'saved' => $saved,
+            'modes' => \App\Services\CollectionRulesService::MODES,
+        ]);
+    }
+
     public function replacementApprovals(Request $request)
     {
         $user = auth()->user();

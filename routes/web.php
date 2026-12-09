@@ -949,6 +949,11 @@ Route::middleware(['auth', 'coo.access', 'cpo.access', 'cmo.access', 'prodmanage
         // (ipa-attach ang payment + ipa-sagot ang notification). MUST be before {id} route.
         Route::get('/sales/prototype/pending-payment', [App\Http\Controllers\PrototypeSalesController::class, 'pendingPayment'])->name('sales.prototype.pending-payment');
 
+        // (2026-12-09, Andrew) DRAFT — Settings para sa automatic collection rules
+        // (7-day bell notify, 14-day 50% rule, atbp). Wala pang automation na
+        // tumatakbo; crud ng settings + dry-run preview lang.
+        Route::match(['get', 'post'], '/sales/prototype/collection-rules', [App\Http\Controllers\PrototypeSalesController::class, 'collectionRules'])->name('sales.prototype.collection-rules');
+
         // BOARD MEMBER page (2026-09-30, Andrew) — read-only sales overview per department,
         // sama-sama lahat + filter. Board Member title lang ang makaka-access (controller gate).
         // MUST be before {id} route.

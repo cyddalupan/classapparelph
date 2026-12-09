@@ -628,6 +628,14 @@
                             @if(($navCountCollect ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#0d9488;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountCollect }}</span>@endif
                         </a>
                         @endif
+                        {{-- (2026-12-09, Andrew) DRAFT — settings ng automatic collection rules. --}}
+                        @if(auth()->check() && (int) auth()->id() === 1)
+                        <a href="{{ route('sales.prototype.collection-rules') }}" class="nav-item {{ request()->routeIs('sales.prototype.collection-rules') ? 'active' : '' }}">
+                            <i class="fas fa-sliders-h"></i>
+                            <span class="nav-text">Collection Rules</span>
+                            <span class="nav-badge" style="background:#f59e0b;">DRAFT</span>
+                        </a>
+                        @endif
                         <a href="{{ route('sales.cash-flow') }}" class="nav-item {{ request()->routeIs('sales.cash-flow') ? 'active' : '' }}">
                             <i class="fas fa-chart-line"></i>
                             <span class="nav-text">Cash Flow</span>
@@ -851,6 +859,14 @@
                             <i class="fas fa-hand-holding-usd"></i>
                             <span class="nav-text">Collections (Singilan)</span>
                             @if(($navCountCollect ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#0d9488;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountCollect }}</span>@endif
+                        </a>
+                        @endif
+                        {{-- (2026-12-09, Andrew) DRAFT — settings ng automatic collection rules. --}}
+                        @if(auth()->check() && (int) auth()->id() === 1)
+                        <a href="{{ route('sales.prototype.collection-rules') }}" class="nav-item {{ request()->routeIs('sales.prototype.collection-rules') ? 'active' : '' }}">
+                            <i class="fas fa-sliders-h"></i>
+                            <span class="nav-text">Collection Rules</span>
+                            <span class="nav-badge" style="background:#f59e0b;">DRAFT</span>
                         </a>
                         @endif
                         <a href="{{ route('procurement.orders.create') }}" class="nav-item {{ request()->routeIs('procurement.orders.create') || request()->routeIs('procurement.orders.*') ? 'active' : '' }}{{ $navDemoHide ? ' nav-demo-hidden' : '' }}">
