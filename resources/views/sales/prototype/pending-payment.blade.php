@@ -80,6 +80,13 @@
     <div class="pp-head">
         <h1>💳 Pending Payment</h1>
         <button type="button" class="pp-textbtn" id="ppTextBtn" title="Ilista ang buong listahan bilang text (copy-paste)">📋 List as Text</button>
+        {{-- (2026-12-09, Andrew) Settings/control ng collection features at rules.
+             Admin + user #1 lang (parehong gate ng pahina). --}}
+        @if(auth()->check() && ((int) auth()->id() === 1 || auth()->user()->isAdmin()))
+        <a href="{{ route('sales.prototype.collection-rules') }}" class="pp-textbtn" style="background:#f59e0b;text-decoration:none;" title="Kontrolin ang settings ng collection features at rules">
+            ⚙️ Collection Rules <span style="background:rgba(255,255,255,.28);border-radius:10px;padding:0 6px;font-size:.68rem;font-weight:800;margin-left:4px;">DRAFT</span>
+        </a>
+        @endif
         <a href="{{ route('sales.prototype.list') }}" class="pp-back">← Bumalik sa List</a>
     </div>
     @php $scope = $filters['scope'] ?? 'dispatch'; @endphp
