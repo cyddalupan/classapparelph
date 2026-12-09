@@ -79,6 +79,12 @@
     #modalAddProdSlipBody { max-height:70vh; overflow-y:auto; }
     .pslip { font-family: 'Courier New', monospace; font-size: 10pt; color: #000; padding:0 4px; }
     .pslip h1 { font-size: 14pt; margin:0 0 2px; text-align:center; }
+    /* (2026-12-09, Andrew) Knitted CUFFS/COLLAR banner sa production slip — malaki at
+       kitang-kita agad ng magche-check. Read-only reminder, walang binabago sa data. */
+    .knit-banner { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; margin:4px 0 2px; }
+    .knit-banner .kb { display:inline-block; padding:4px 12px; border-radius:6px;
+        background:#ede9fe; border:2px solid #7c3aed; color:#4c1d95;
+        font-size:12pt; font-weight:900; letter-spacing:.04em; line-height:1.2; }
     .pslip .divider { border-top:2px solid #000; margin:2px 0; }
     .pslip table { width:100%; border-collapse:collapse; }
     .pslip td, .pslip th { border:1px solid #000; padding:2px 4px; text-align:left; font-size:9pt; vertical-align:top; }
@@ -3634,6 +3640,17 @@ function caCutCountsHtml(partRows, entries) {
     return h;
 }
 
+// (2026-12-09, Andrew) Malaking banner kapag may KNITTED CUFFS / KNITTED COLLAR.
+// Binabasa lang ang `knitted` na galing sa server; walang binabago sa checklist.
+function knitBanner(labels) {
+    if (!labels || !labels.length) return '';
+    var h = '<div class="knit-banner">';
+    for (var i = 0; i < labels.length; i++) {
+        h += '<span class="kb">' + escHtml(labels[i]) + '</span>';
+    }
+    return h + '</div>';
+}
+
 function renderProductionSlip(data) {
     var chk = data.checklist || {};
     psSetSaleDept(chk.sale_id || 0, data.department_id);
@@ -3709,6 +3726,7 @@ function renderProductionSlip(data) {
 
         // Title
         html += '<h1>CUSTOMER FORM SPECIFICATIONS</h1>';
+        html += knitBanner(slip.knitted);
         if (slip.salesNumber) {
             html += '<div style="text-align:center;font-size:9pt;margin-bottom:2px;">' + escHtml(slip.salesNumber) + '</div>';
         }
@@ -3938,6 +3956,7 @@ function renderAdditionalProductionSlip(saleId, data) {
             // Card header
             html += '<div class="pslip" style="margin-bottom:16px;">';
             html += '<h1 style="font-size:16pt;">CUSTOMER FORM SPECIFICATIONS</h1>';
+            html += knitBanner(prod.knitted);
             if (data.sales_number) {
                 html += '<div style="text-align:center;font-size:9pt;margin-bottom:2px;">' + escHtml(data.sales_number) + '</div>';
             }

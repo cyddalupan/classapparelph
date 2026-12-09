@@ -3538,12 +3538,33 @@ public function details(Request $request, string $id)
             'designer' => '',
             'totalQty' => $totalQty,
             'dateNeeded' => (string) ($item['date_needed'] ?? ''),
+            'knitted' => $this->knittedLabels($item['sublimationForm']['specifications'] ?? []),
             'partRows' => $partRows,
             'allRosters' => $rosters,
             'sizes' => $sizes,
             'hasRoster' => !empty($rosters),
             'mockupUrl' => $mockupUrl,
         ];
+    }
+
+    /**
+     * (2026-12-09, Andrew) KNITTED CUFFS / KNITTED COLLAR detection para sa
+     * production slip at additional slip. Read-only: binabasa lang ang
+     * sublimationForm.specifications, walang isinusulat.
+     */
+    private function knittedLabels($specs): array
+    {
+        if (!is_array($specs)) {
+            return [];
+        }
+        $out = [];
+        foreach (['cuffs' => 'KNITTED CUFFS', 'collar' => 'KNITTED COLLAR'] as $key => $label) {
+            $val = strtoupper(trim((string) ($specs[$key] ?? '')));
+            if ($val !== '' && str_contains($val, 'KNITTED')) {
+                $out[] = $label;
+            }
+        }
+        return $out;
     }
 
     public function addProduct(Request $request, string $id)
@@ -4599,6 +4620,7 @@ $services = json_decode($sale->services, true);
                 'designer' => $sf['designer'] ?? '',
                 'totalQty' => $totalQty,
                 'dateNeeded' => $sf['dateNeeded'] ?? '',
+                'knitted' => $this->knittedLabels($specs ?? []),
                 'partRows' => $partRows,
                 'allRosters' => $allRosters,
                 'sizes' => $sizes,
@@ -4619,6 +4641,7 @@ $services = json_decode($sale->services, true);
                 'designer' => '',
                 'totalQty' => 0,
                 'dateNeeded' => '',
+                'knitted' => [],
                 'partRows' => [],
                 'allRosters' => [],
                 'sizes' => [],
@@ -4938,6 +4961,7 @@ $services = json_decode($sale->services, true);
                     'designer' => '',
                     'dateNeeded' => $g['dateNeeded'],
                     'rosterMode' => $g['hasRoster'],
+                    'knitted' => [],
                 ];
                 continue;
             }
@@ -5126,6 +5150,7 @@ $services = json_decode($sale->services, true);
                 'description' => $sf['description'] ?? '',
                 'designer' => $sf['designer'] ?? '',
                 'dateNeeded' => $sf['dateNeeded'] ?? '',
+                'knitted' => $this->knittedLabels($specs),
                 'rosterMode' => $sf['rosterMode'] ?? false,
                 'columns_meta' => $columns,
                 'position_label_col' => $positionLabelCol,
