@@ -323,18 +323,42 @@ class ProductionCheckCountService
     }
 
     /**
+     * Normalize: array na kung maaari, [] kung text/scalar.
+     * JSON string -> decoded array; plain text -> [] (walang row info).
+     */
+    private static function asArray($value): array
+    {
+        if (is_array($value)) { return $value; }
+        if ($value === null || $value === '') { return []; }
+        if (is_string($value)) {
+            $decoded = json_decode($value, true);
+            if (is_array($decoded)) { return $decoded; }
+            return [];
+        }
+        if (is_object($value)) { return (array) $value; }
+        return [];
+    }
+
+    /**
      * Row map ng isang product card (roster-mode o size-mode) + qty kada row.
      *
      * @return array{mode:string,qtys:array<int,int>}
      */
-    private static function cardRowMap(array $sf): array
+    private static function cardRowMap($sf): array
     {
-        $rawRoster = $sf['roster'] ?? [];
+        // Minsan JSON string ang naka-store (luma/migrated records) — i-decode muna.
+        $sf = self::asArray($sf);
+
+        // Defensive (Andrew 2026-11-12): ang `roster`/`sizes` ay minsang naka-store bilang
+        // STRING (hal. implode(', ') na text mula sa lumang record), kaya bumubukas ang
+        // "foreach() argument must be of type array|object, string given" sa Approve.
+        // Kung string/JSON string, i-decode; kung talagang text, ituring na walang rows.
+        $rawRoster = self::asArray($sf['roster'] ?? []);
         if (!empty($rawRoster)) {
             return ['mode' => 'roster', 'qtys' => self::rosterQtys($rawRoster)];
         }
 
-        $sizes = $sf['sizes'] ?? [];
+        $sizes = self::asArray($sf['sizes'] ?? []);
         $named = [];
         $clean = [];
         foreach ($sizes as $s) {

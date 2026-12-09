@@ -17,6 +17,12 @@
     .action-btn.danger:hover { background: #fef2f2; }
     .action-btn.warn { color: #b45309; border-color: #fde68a; }
     .action-btn.warn:hover { background: #fffbeb; }
+    /* Department dashboard switcher (Andrew 2026-11-08): iPrint | Consol */
+    .dept-switch { display: inline-flex; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 10px; padding: 3px; gap: 2px; }
+    .dept-switch a { display: inline-flex; align-items: center; gap: .35rem; padding: .35rem .8rem; border-radius: 8px; font-size: .78rem; font-weight: 700; text-decoration: none; color: #64748b; white-space: nowrap; }
+    .dept-switch a:hover { background: #fff; color: #1e293b; }
+    .dept-switch a.active { background: #6f42c1; color: #fff; box-shadow: 0 1px 2px rgba(111,66,193,.35); }
+    .dept-locked { display: inline-flex; align-items: center; gap: .35rem; font-size: .74rem; font-weight: 700; color: #6f42c1; background: #f3eefe; border: 1px solid #e2d9fb; border-radius: 999px; padding: .3rem .75rem; }
     /* KPI fit (Andrew 2026-10-01): sa 15" laptop (≤1366px) lumalagpas ang malalaking
        money values sa card box. Palakihin ang minimum na lapad ng card at gawing
        responsive ang value font-size para laging kasya — walang binago sa ibang layout. */
@@ -117,10 +123,30 @@
 </style>
 
 <div class="prod-header">
-    <h2><i class="fas fa-tachometer-alt"></i> Production Overview</h2>
+    <h2><i class="fas fa-tachometer-alt"></i> Production Overview
+        @if(($activeDept ?? 'all') !== 'all')
+            <span class="text-muted" style="font-weight:600;">— {{ $deptLabels[$activeDept] ?? ucfirst($activeDept) }}</span>
+        @endif
+    </h2>
+    @php
+        $allowedLabels = array_intersect_key($deptLabels ?? [], array_flip($allowedDepts ?? []));
+        // Locked dept manager: sariling department lang, walang "Overview"
+        $deptOptions = !empty($deptLocked) ? $allowedLabels : array_merge(['all' => 'Overview'], $allowedLabels);
+    @endphp
+    @if(count($deptOptions) > 1)
+    <div class="dept-switch" id="deptSwitch">
+        @foreach($deptOptions as $code => $label)
+            <a href="{{ route('production.tracking', array_merge(request()->except('dept'), ['dept' => $code])) }}"
+               class="{{ ($activeDept ?? 'all') === $code ? 'active' : '' }}">{{ $label }}</a>
+        @endforeach
+    </div>
+    @else
+        {{-- Locked dept manager: walang switcher, badge lang --}}
+        <span class="dept-locked"><i class="fas fa-lock"></i> {{ $deptLabels[$activeDept] ?? ucfirst($activeDept) }} only</span>
+    @endif
     <div class="actions">
         <a href="{{ route('sales.prototype.list') }}" class="action-btn"><i class="fas fa-list"></i> Manager List</a>
-        <a href="{{ route('sales.prototype.kanban', $isProdManager ? 'class' : null) }}" class="action-btn"><i class="fas fa-columns"></i> Kanban</a>
+        <a href="{{ route('sales.prototype.kanban', ($activeDept ?? 'all') === 'all' ? null : $activeDept) }}" class="action-btn"><i class="fas fa-columns"></i> Kanban</a>
         <a href="{{ route('sales.prototype.calendar') }}" class="action-btn"><i class="fas fa-calendar-alt"></i> Calendar</a>
         <a href="{{ route('sales.prototype.delays') }}" class="action-btn danger"><i class="fas fa-exclamation-triangle"></i> Delay List</a>
         <a href="{{ route('sales.prototype.backjobs') }}" class="action-btn warn"><i class="fas fa-tools"></i> Backjobs</a>
@@ -129,6 +155,9 @@
 
 <!-- FILTER BAR -->
 <form method="GET" action="{{ route('production.tracking') }}" class="filter-card">
+    @if(($activeDept ?? 'all') !== 'all')
+    <input type="hidden" name="dept" value="{{ $activeDept }}">
+    @endif
     <div style="min-width:170px;">
         <label>Date From</label>
         <input type="date" name="date_from" class="form-control form-control-sm" value="{{ $filters['date_from'] ?? '' }}">
@@ -187,7 +216,7 @@
     <div class="kpi-card">
         <div class="kpi-icon" style="background:#dbeafe;color:#2563eb;"><i class="fas fa-columns"></i></div>
         <div class="kpi-label">In Kanban</div>
-        <div class="kpi-value"><a href="{{ route('sales.prototype.kanban', $isProdManager ? 'class' : null) }}">{{ number_format($kanbanTotal) }}</a></div>
+        <div class="kpi-value"><a href="{{ route('sales.prototype.kanban', ($activeDept ?? 'all') === 'all' ? null : $activeDept) }}">{{ number_format($kanbanTotal) }}</a></div>
         <div class="kpi-sub">Across all stages</div>
     </div>
     <div class="kpi-card">
@@ -295,7 +324,12 @@
         <div class="card-title"><i class="fas fa-print"></i> Formatted &amp; Printed per Day <span style="font-size:.72rem;color:#94a3b8;font-weight:600;">(FORMAT→PRINTING / PRINTING→PRESSING · last 14 days)</span></div>
         <div class="chart-wrap"><canvas id="formattedPrintedChart"></canvas></div>
         <div style="font-size:.75rem;color:#64748b;text-align:center;margin-top:.4rem;">
-            Formatted: <b>{{ number_format($formattedTotal14) }}</b> project / <b>{{ number_format($formattedPcsTotal14) }}</b> pcs · Printed: <b>{{ number_format($printedTotal14) }}</b> project / <b>{{ number_format($printedPcsTotal14) }}</b> pcs — "na-format pag umabot sa Printing; na-print pag na-tag sa Pressing"
+            Formatted: <b>{{ number_format($formattedTotal14) }}</b> project / <b>{{ number_format($formattedPcsTotal14) }}</b> pcs · Avg <b>{{ $formattedAvgPerDay ?? 0 }}</b> project/day · <b>{{ $formattedPcsAvgPerDay ?? 0 }}</b> pcs/day
+            <br>
+            Printed: <b>{{ number_format($printedTotal14) }}</b> project / <b>{{ number_format($printedPcsTotal14) }}</b> pcs · Avg <b>{{ $printedAvgPerDay ?? 0 }}</b> project/day · <b>{{ $printedPcsAvgPerDay ?? 0 }}</b> pcs/day
+            <div style="font-size:.68rem;color:#94a3b8;margin-top:.15rem;">
+                {{ $fpDayCount ?? 0 }} araw (hindi kasama ang Sunday) — "na-format pag umabot sa Printing; na-print pag na-tag sa Pressing"
+            </div>
         </div>
     </div>
 </div>
@@ -395,14 +429,115 @@
     </div>
 </div>
 
+<!-- PRINT PRODUCTION — iPrint / Consol lang (Andrew 2026-11-13) -->
+@if(!empty($isPrintDept))
+@php
+    $printColors = ['Dtf Print' => '#6f42c1', 'Sublimation Print' => '#0ea5e9'];
+    $__pc = function ($name) use ($printColors) { return $printColors[$name] ?? '#94a3b8'; };
+@endphp
+<div class="chart-grid">
+    <div class="chart-card">
+        <div class="card-title"><i class="fas fa-print"></i> Print Output by Type</div>
+        @if(count($printTypeMap) > 0)
+        <div class="table-responsive" style="max-height:300px;overflow-y:auto;">
+            <table class="table table-sm mb-0" style="font-size:.78rem;">
+                <thead class="sticky-top bg-white">
+                    <tr>
+                        <th>Print Type</th>
+                        <th class="text-center">Print Qty</th>
+                        <th class="text-center">Orders</th>
+                        <th class="text-end">Print Value</th>
+                        <th style="width:110px;">Share</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @php $__ptTotal = $printTotalQty > 0 ? $printTotalQty : 1; @endphp
+                    @foreach($printTypeMap as $ptName => $ptData)
+                    @php $ptShare = ($ptData['qty'] / $__ptTotal) * 100; @endphp
+                    <tr>
+                        <td class="fw-semibold"><span class="legend-dot" style="background:{{ $__pc($ptName) }};display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;"></span>{{ $ptName }}</td>
+                        <td class="text-center fw-semibold">{{ number_format($ptData['qty']) }}</td>
+                        <td class="text-center">{{ number_format($ptData['orders']) }}</td>
+                        <td class="text-end">₱{{ number_format($ptData['revenue'], 2) }}</td>
+                        <td>
+                            <div class="d-flex align-items-center gap-1">
+                                <div class="progress flex-grow-1" style="height:8px;">
+                                    <div class="progress-bar" style="width:{{ min($ptShare, 100) }}%;background:{{ $__pc($ptName) }};"></div>
+                                </div>
+                                <span style="font-size:.68rem;color:#64748b;min-width:36px;text-align:right;">{{ number_format($ptShare, 1) }}%</span>
+                            </div>
+                        </td>
+                    </tr>
+                    @endforeach
+                </tbody>
+                <tfoot class="bg-light fw-semibold">
+                    <tr>
+                        <td>Total</td>
+                        <td class="text-center">{{ number_format($printTotalQty) }}</td>
+                        <td class="text-center">—</td>
+                        <td class="text-end">₱{{ number_format($printTotalRevenue, 2) }}</td>
+                        <td></td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        @else
+        <p class="text-muted text-center py-4 mb-0">No print data yet</p>
+        @endif
+    </div>
+    <div class="chart-card">
+        <div class="card-title"><i class="fas fa-ruler-combined"></i> Print Load by Size</div>
+        @if(count($printSizeMap) > 0)
+        <div class="table-responsive" style="max-height:300px;overflow-y:auto;">
+            <table class="table table-sm mb-0" style="font-size:.78rem;">
+                <thead class="sticky-top bg-white">
+                    <tr>
+                        <th>Print Size</th>
+                        <th class="text-center">Est. Print Qty</th>
+                        <th class="text-center">Orders</th>
+                        <th style="width:110px;">Share</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @php
+                        $__psTotal = 0; foreach ($printSizeMap as $__d) { $__psTotal += $__d['qty']; }
+                        $__psBase = $__psTotal > 0 ? $__psTotal : 1;
+                    @endphp
+                    @foreach($printSizeMap as $psName => $psData)
+                    @php $psShare = ($psData['qty'] / $__psBase) * 100; @endphp
+                    <tr>
+                        <td class="fw-semibold">{{ $psName }}</td>
+                        <td class="text-center fw-semibold">{{ number_format($psData['qty']) }}</td>
+                        <td class="text-center">{{ number_format($psData['orders']) }}</td>
+                        <td>
+                            <div class="d-flex align-items-center gap-1">
+                                <div class="progress flex-grow-1" style="height:8px;">
+                                    <div class="progress-bar" style="width:{{ min($psShare, 100) }}%;background:#0ea5e9;"></div>
+                                </div>
+                                <span style="font-size:.68rem;color:#64748b;min-width:36px;text-align:right;">{{ number_format($psShare, 1) }}%</span>
+                            </div>
+                        </td>
+                    </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+        <div style="font-size:.68rem;color:#94a3b8;padding:.4rem .2rem 0;">Est. Print Qty = print qty hinati sa dami ng sizes per item (para hindi doble).</div>
+        @else
+        <p class="text-muted text-center py-4 mb-0">No print size data yet</p>
+        @endif
+    </div>
+</div>
+@endif
+
 <!-- PRODUCTS -->
 <div class="chart-grid">
     <div class="chart-card">
-        <div class="card-title"><i class="fas fa-tshirt"></i> Top 10 Products by Pieces</div>
+        <div class="card-title"><i class="fas fa-tshirt"></i> Top 10 {{ !empty($isPrintDept) ? 'Blank Garments (Print Substrate)' : 'Products' }} by Pieces</div>
         <div class="chart-wrap" style="height:300px;"><canvas id="productChart"></canvas></div>
     </div>
     <div class="chart-card">
-        <div class="card-title"><i class="fas fa-layer-group"></i> Product Performance — Volume per Item</div>
+        <div class="card-title"><i class="fas fa-layer-group"></i> {{ !empty($isPrintDept) ? 'Blank Garment Consumption — Volume per Item' : 'Product Performance — Volume per Item' }}</div>
         @if(count($productMap) > 0)
         <div class="table-responsive" style="max-height:300px;overflow-y:auto;">
             <table class="table table-sm mb-0" style="font-size:.78rem;">

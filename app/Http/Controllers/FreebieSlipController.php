@@ -135,9 +135,9 @@ class FreebieSlipController extends Controller
             'can_request' => $this->canRequest(),
             'can_approve' => $this->canApprove(),
             'can_done' => $this->canDone(),
-            'can_ga' => (bool) ($u && ($u->isGa() || $u->isAdmin())),
-            'can_qa' => (bool) ($u && ($u->isQa() || $u->isAdmin())),
-            'can_mgr' => (bool) ($u && $u->isManager()),
+            'can_ga' => (bool) ($u && ($u->isGa() || $u->isAdmin()) && !$u->isKanbanReadOnlySlip()),
+            'can_qa' => (bool) ($u && ($u->isQa() || $u->isAdmin()) && !$u->isKanbanReadOnlySlip()),
+            'can_mgr' => (bool) ($u && $u->isManager() && !$u->isKanbanReadOnlySlip()),
         ]);
     }
 
@@ -727,6 +727,11 @@ class FreebieSlipController extends Controller
         $role = strtolower(trim((string) $request->input('role')));
         if (!in_array($role, ['ga', 'qa', 'mgr'], true)) {
             return response()->json(['error' => 'Invalid role.'], 422);
+        }
+
+        // Andrew 2026-11-13: CPO/CMO — read-only, walang checkbox.
+        if ($user->isKanbanReadOnlySlip()) {
+            return response()->json(['error' => 'Read-only access. Hindi pwedeng i-check ang freebie slip.'], 403);
         }
 
         $allowed = $user->isAdmin()

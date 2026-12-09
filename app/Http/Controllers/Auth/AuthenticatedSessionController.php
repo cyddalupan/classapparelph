@@ -30,6 +30,11 @@ class AuthenticatedSessionController extends Controller
 
         $user = $request->user();
 
+        // (2026-12-02, Andrew) Warehouse TV account — ang slideshow ang landing page.
+        if ($user && method_exists($user, 'isQueueSlideshowOnly') && $user->isQueueSlideshowOnly()) {
+            return redirect()->route('production.queue-slideshow', ['per' => 9, 'sec' => 7]);
+        }
+
         // Trimmer/QA (role `trimmer_qa`) — walang access sa My Sales Dashboard
         // (403 doon), kaya deretso sa QA Job List. (Andrew 2026-10-23)
         if ($user && $user->isTrimmerQa()) {

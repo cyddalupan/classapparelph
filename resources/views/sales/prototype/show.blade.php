@@ -1,6 +1,35 @@
 @extends('layouts.app')
 
-@section('title', 'Order #' . $sale->sales_number)
+@php
+    // Department identity — para alam agad kung iPrint / Consol / Cinco / Class / MTO
+    // ang binubuksang sales page (Andrew 2026-11-08).
+    $__deptId = (int) ($sale->department_id ?? 0);
+    $__deptMap = [
+        1 => ['key' => 'iprint', 'label' => 'iPrint', 'icon' => 'fa-print',       'color' => '#0d6efd', 'dark' => '#0a58ca', 'soft' => '#e7f1ff'],
+        2 => ['key' => 'consol', 'label' => 'Consol', 'icon' => 'fa-layer-group', 'color' => '#7c3aed', 'dark' => '#5b21b6', 'soft' => '#f3ebff'],
+        3 => ['key' => 'cinco',  'label' => 'Cinco',  'icon' => 'fa-hashtag',     'color' => '#d63384', 'dark' => '#a61e63', 'soft' => '#fdeaf4'],
+        4 => ['key' => 'class',  'label' => 'Class',  'icon' => 'fa-tshirt',      'color' => '#6f42c1', 'dark' => '#4f2d94', 'soft' => '#f0ebfa'],
+        5 => ['key' => 'mto',    'label' => 'MTO',    'icon' => 'fa-industry',    'color' => '#0d9488', 'dark' => '#0b6f66', 'soft' => '#e6f7f5'],
+        6 => ['key' => 'other',  'label' => 'Other',  'icon' => 'fa-ellipsis-h',  'color' => '#6b7280', 'dark' => '#4b5563', 'soft' => '#f1f3f5'],
+    ];
+    $__dept = $__deptMap[$__deptId] ?? [
+        'key' => 'na', 'label' => $sale->department_name ?? 'No Dept', 'icon' => 'fa-question-circle',
+        'color' => '#adb5bd', 'dark' => '#8f9aa6', 'soft' => '#f8f9fa',
+    ];
+    if ($__deptId === 0 && !empty($sale->department_name)) {
+        $__dept['label'] = $sale->department_name;
+    }
+    // iPrint & Consol: DESIGN ang pinapa-approve, hindi color (Andrew 2026-11-08).
+    $__isDesignDept  = in_array($__deptId, [1, 2], true);
+    $__colorPanel    = $__isDesignDept ? 'Approved Design' : 'Approved Sample Color';
+    $__colorPanelIco = $__isDesignDept ? '🖼️' : '🎨';
+    $__colorPanelSub = $__isDesignDept
+        ? 'Screenshot ng na-approve na design / final artwork.'
+        : 'Screenshot ng na-approve na sample color.';
+    $__colorUploadBtn = $__isDesignDept ? 'Upload Approved Design' : 'Upload Sample Color';
+@endphp
+
+@section('title', 'Order #' . $sale->sales_number . ' · ' . $__dept['label'])
 
 @push('styles')
 <style>
@@ -23,6 +52,25 @@
         border-bottom: 2px solid #667eea;
     }
     /* Fullsublimation modal styles in partial */
+    /* === Department identity (iPrint / Consol / Cinco / Class / MTO) === */
+    .dept-strip {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        color: #fff; border-radius: 10px; padding: 8px 14px; margin-bottom: 14px;
+        font-size: .72rem; font-weight: 800; letter-spacing: .10em; text-transform: uppercase;
+        box-shadow: 0 2px 10px rgba(0,0,0,.14);
+    }
+    .dept-strip .ds-left { display: flex; align-items: center; gap: 8px; }
+    .dept-strip .ds-left i { font-size: .95rem; }
+    .dept-strip .ds-right { font-weight: 600; letter-spacing: .02em; text-transform: none; opacity: .9; font-size: .72rem; }
+    .dept-chip {
+        display: inline-flex; align-items: center; gap: 5px;
+        font-size: .62rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase;
+        padding: 3px 9px; border-radius: 999px; vertical-align: middle; margin-left: 8px;
+        border: 1px solid currentColor;
+    }
+    .dept-scope .detail-title { border-bottom-color: var(--dept, #667eea); }
+    .dept-scope .info-label { color: var(--dept, #6c757d); opacity: .85; font-weight: 600; }
+
     .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .info-label { color: #6c757d; font-size: 0.85rem; }
     .info-value { font-weight: 500; }
@@ -87,10 +135,14 @@
 @endpush
 
 @section('content')
-<div class="container-fluid py-4">
+<div class="container-fluid py-4 dept-scope" style="--dept: {{ $__dept['color'] }};">
+    <div class="dept-strip" style="background: linear-gradient(90deg, {{ $__dept['color'] }}, {{ $__dept['dark'] }});">
+        <span class="ds-left"><i class="fas {{ $__dept['icon'] }}"></i> {{ $__dept['label'] }} Sales</span>
+        <span class="ds-right">Department #{{ $__deptId ?: '—' }}</span>
+    </div>
     <div class="d-flex justify-content-between align-items-center mb-4">
         <div>
-            <h1 class="h3 mb-1">Order #{{ $sale->sales_number }}</h1>
+            <h1 class="h3 mb-1">Order #{{ $sale->sales_number }}<span class="dept-chip" style="background: {{ $__dept['soft'] }}; color: {{ $__dept['dark'] }};"><i class="fas {{ $__dept['icon'] }}"></i> {{ $__dept['label'] }}</span></h1>
             <p class="text-muted mb-0">{{ $sale->customer_name }}</p>
         </div>
         <div class="d-flex gap-2">
@@ -105,7 +157,7 @@
             @endphp
             @if($canEdit && $canReprocess && !$isGa)
                 @if($reprocessLocked)
-                <button type="button" class="btn btn-warning" disabled title="Naka-PRINTING na ang order — hindi na pwedeng mag-reprocess. CEO / Class Manager / COO lang ang pwedeng mag-override.">
+                <button type="button" class="btn btn-warning" disabled title="Naka-FOR FORMAT / PRINTING na ang order — hindi na pwedeng mag-reprocess. CEO / Class Manager / COO lang ang pwedeng mag-override.">
                     <i class="fas fa-sync-alt"></i> Reprocess Order
                 </button>
                 @else
@@ -428,7 +480,7 @@
                             <button type="button" class="btn btn-sm btn-outline-primary" onclick="document.getElementById('fileShotInput').click()">
                                 <i class="fas fa-upload me-1"></i>Upload File Screenshot
                             </button>
-                            @if($canUseProdTags)
+                            @if($canUseProdTags && !$__isDesignDept)
                             <button type="button" class="btn btn-sm btn-outline-success ms-1"
                                     onclick="confirmProductionTag('sample')"
                                     @if(!$tagForSample['allowed']) disabled title="{{ $tagForSample['reason'] }}" @endif>
@@ -445,8 +497,8 @@
                     <!-- Approved Sample Color -->
                     <div class="col-md-6">
                         <div class="border rounded p-3 h-100">
-                            <div class="fw-semibold mb-2">🎨 Approved Sample Color</div>
-                            <div class="small text-muted mb-2">Screenshot ng na-approve na sample color.</div>
+                            <div class="fw-semibold mb-2">{{ $__colorPanelIco }} {{ $__colorPanel }}</div>
+                            <div class="small text-muted mb-2">{{ $__colorPanelSub }}</div>
                             <div class="d-flex flex-wrap gap-2 mb-2" id="colorShotsGallery">
                                 @forelse($colorShots as $img)
                                     <div style="position:relative;display:inline-block;">
@@ -458,9 +510,9 @@
                                 @endforelse
                             </div>
                             <button type="button" class="btn btn-sm btn-outline-success" onclick="document.getElementById('colorShotInput').click()">
-                                <i class="fas fa-upload me-1"></i>Upload Sample Color
+                                <i class="fas fa-upload me-1"></i>{{ $__colorUploadBtn }}
                             </button>
-                            @if($canUseProdTags)
+                            @if($canUseProdTags && !$__isDesignDept)
                             <button type="button" class="btn btn-sm btn-outline-success ms-1"
                                     onclick="confirmProductionTag('format')"
                                     @if(!$tagForFormat['allowed']) disabled title="{{ $tagForFormat['reason'] }}" @endif>
@@ -497,6 +549,12 @@
                 </div>
                 
                 <div class="mt-3">
+                    @if($currentUser && $currentUser->isKanbanReadOnlySlip())
+                        {{-- Andrew 2026-11-13: CPO/CMO — read-only, walang comment box / Send button. --}}
+                        <div class="alert alert-light border mb-0" style="font-size:12px;color:#6c757d;">
+                            <i class="fas fa-lock me-1"></i> Read-only access — hindi pwedeng mag-comment.
+                        </div>
+                    @else
                     <form id="commentForm" method="POST" action="{{ route('sales.prototype.add-comment', $sale->id) }}">
                         @csrf
                         <div class="mb-2">
@@ -506,6 +564,7 @@
                             <i class="fas fa-paper-plane"></i> Post Comment
                         </button>
                     </form>
+                    @endif
                 </div>
             </div>
 
@@ -984,7 +1043,7 @@
                         </div>
                     </div>
                     
-                    @if($isManager)
+                    @if($isManager || !empty($canApproveChanges))
                     <div class="d-flex gap-2">
                         <button class="btn btn-success btn-sm" onclick="approveChange({{ $change->id }})">
                             <i class="fas fa-check"></i> Approve
@@ -1030,7 +1089,7 @@
                                     <div class="col-6"><span class="text-muted">Garment:</span> {{ $sf['garment']['name'] ?? $sf['garmentType'] ?? 'N/A' }}</div>
                                     <div class="col-6"><span class="text-muted">Designer:</span> {{ $sf['designer'] ?? 'N/A' }}</div>
                                     <div class="col-6"><span class="text-muted">Qty:</span> {{ $item['quantity'] ?? $sf['totalQty'] ?? '0' }}</div>
-                                    @if(!empty($sf['sizes']) && count($sf['sizes']) > 0)
+                                    @if(!empty($sf['sizes']) && is_array($sf['sizes']) && count($sf['sizes']) > 0)
                                     <div class="col-12">
                                         <span class="text-muted">Sizes:</span>
                                         @foreach($sf['sizes'] as $sz)
@@ -1046,7 +1105,7 @@
                                         @endforeach
                                     </div>
                                     @endif
-                                    @if(!empty($sf['parts']) && count($sf['parts']) > 0)
+                                    @if(!empty($sf['parts']) && is_array($sf['parts']) && count($sf['parts']) > 0)
                                     <div class="col-12">
                                         <span class="text-muted">Parts:</span>
                                         @foreach($sf['parts'] as $pt)
@@ -1074,6 +1133,37 @@
             @if(!$isGa)
             <div class="detail-section">
                 <h5 class="detail-title"><i class="fas fa-credit-card me-2"></i>Payment</h5>
+                @php
+                    // (2026-11-26, Andrew) Bilang ng piraso sa Payment box para makita agad
+                    // ng cashier/accountant ang QTY bago mag-bayad. READ-ONLY — hindi ito
+                    // humahalo sa total, sa balance, o sa kahit anong bayad.
+                    // Priority: roster qty → sizes qty → item quantity.
+                    $__payQty = 0;
+                    foreach (($services ?? []) as $__it) {
+                        $__sf  = $__it['sublimationForm'] ?? [];
+                        $__row = 0;
+                        if (!empty($__sf['roster']) && is_array($__sf['roster'])) {
+                            foreach ($__sf['roster'] as $__r) {
+                                $__row += (int) ($__r['qty'] ?? $__r['number'] ?? 1);
+                            }
+                        }
+                        if ($__row === 0 && !empty($__sf['sizes']) && is_array($__sf['sizes'])) {
+                            foreach ($__sf['sizes'] as $__sz) {
+                                $__row += (int) ($__sz['quantity'] ?? $__sz['qty'] ?? 0);
+                            }
+                        }
+                        if ($__row === 0) {
+                            $__row = (int) ($__it['quantity'] ?? $__sf['totalQty'] ?? 0);
+                        }
+                        $__payQty += $__row;
+                    }
+                @endphp
+                @if($__payQty > 0)
+                <div class="mb-2">
+                    <div class="info-label">Quantity</div>
+                    <div class="info-value fw-semibold">{{ number_format($__payQty) }} {{ $__payQty === 1 ? 'pc' : 'pcs' }}</div>
+                </div>
+                @endif
                 <div class="mb-2">
                     <div class="info-label">Total Amount</div>
                     <div class="info-value fw-bold fs-5">₱{{ number_format($sale->total_amount ?? 0, 2) }}</div>
@@ -1281,6 +1371,52 @@
                                     <div class="small text-success mt-1">
                                         <i class="fas fa-user-check me-1"></i>{{ \App\Models\User::find($pay->verified_by)?->display_label ?? 'Unknown' }}
                                         @if($pay->verified_at) · {{ \Carbon\Carbon::parse($pay->verified_at)->format('M d, g:i A') }} @endif
+                                    </div>
+                                @endif
+                                {{-- REJECTION REASON (Andrew 2026-11-19): ipakita kung BAKIT ni-reject ng
+                                     Verifier/Accountant ang payment. Galing sa payment_audit_logs.remarks
+                                     (action = reject_requested / rejected). Nakikita lang kapag may
+                                     rejection na nangyari — hindi ito lumalabas sa verified payments. --}}
+                                @php
+                                    // (2026-12-04, Andrew) Ang dahilan na nakalagay sa sale page ay
+                                    // dapat ang dahilan ng NAG-REQUEST ng reject (unang verifier),
+                                    // hindi ang remark ng nag-confirm. Kaya 'reject_requested' muna,
+                                    // at 'rejected'/'reject_confirmed' ang fallback (legacy logs na
+                                    // walang katumbas na reject_requested).
+                                    $__rejBase = \App\Models\PaymentAuditLog::with('user')
+                                        ->where('prototype_sale_id', $sale->id)
+                                        ->where(function ($q) use ($pay) {
+                                            $q->where('payment_id', $pay->id)
+                                              ->orWhere(function ($q2) use ($pay) {
+                                                  $q2->whereNull('payment_id')
+                                                     ->where('payment_account_id', $pay->payment_account_id);
+                                              });
+                                        })
+                                        ->whereNotNull('remarks')
+                                        ->where('remarks', '!=', '');
+
+                                    $__rejLog = (clone $__rejBase)
+                                        ->where('action', 'reject_requested')
+                                        ->orderByDesc('id')
+                                        ->first();
+
+                                    if (!$__rejLog) {
+                                        $__rejLog = (clone $__rejBase)
+                                            ->whereIn('action', ['rejected', 'reject_confirmed'])
+                                            ->orderByDesc('id')
+                                            ->first();
+                                    }
+                                @endphp
+                                @if($__rejLog)
+                                    <div class="small mt-1" style="background:#fef2f2;border-left:3px solid #dc3545;padding:5px 8px;border-radius:0 6px 6px 0;">
+                                        <div style="color:#b91c1c;font-weight:700;">
+                                            <i class="fas fa-ban me-1"></i>Dahilan ng pag-reject:
+                                        </div>
+                                        <div style="color:#7f1d1d;">{{ $__rejLog->remarks }}</div>
+                                        <div class="text-muted" style="font-size:10.5px;margin-top:2px;">
+                                            — {{ $__rejLog->user?->display_label ?? 'Verifier' }}
+                                            @if($__rejLog->created_at) · {{ \Carbon\Carbon::parse($__rejLog->created_at)->format('M d, g:i A') }} @endif
+                                        </div>
                                     </div>
                                 @endif
                             </div>
@@ -2774,7 +2910,7 @@ function uploadDesignImage(input, type) {
 var pendingDeleteImage = null;
 function confirmDeleteDesignImage(url, type, name) {
     pendingDeleteImage = { url: url, type: type, name: name };
-    document.getElementById('delImgType').textContent = type === 'sample_color' ? 'Approved Sample Color' : 'File Screenshot';
+    document.getElementById('delImgType').textContent = type === 'sample_color' ? @json($__colorPanel) : 'File Screenshot';
     document.getElementById('deleteDesignReason').value = '';
     document.getElementById('deleteDesignModal').style.display = 'flex';
 }
@@ -3232,6 +3368,8 @@ function doDeleteMockup(btn) {
 // ===== Production Slip Modal (ported from kanban) =====
 var psSaleId = {{ $sale->id }};
 var psCanEdit = {{ $canEditProdSlip ? 'true' : 'false' }};
+// (2026-11-26, Andrew) AJ Lastima (CMO) — GA column lang ang pwedeng i-tick.
+var psCanTickGa = {{ !empty($canTickGaSlip) ? 'true' : 'false' }};
 
 @php $__canVerifyBj = auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isCoo() || auth()->user()->isProdManager() || auth()->user()->isQa() || auth()->user()->isTrimmerQa() || auth()->user()->role === 'manager'); @endphp
 window.psCanVerify = {{ $__canVerifyBj ? 'true' : 'false' }};
@@ -3245,7 +3383,11 @@ function psItemChk(saleId, itemIdx, done) {
     return '<input type="checkbox" class="chk" ' + (done ? 'checked' : '') + ' onchange="toggleProdItem(' + saleId + ', ' + itemIdx + ', this.checked)">';
 }
 function psChk(saleId, itemIdx, field, checked, scope, count) {
+    // GA-only accounts: GA checkbox lang ang bukas; QA1/QA2 at counts read-only.
     var dis = !psCanEdit;
+    if (!psCanEdit && psCanTickGa) {
+        dis = (field !== 'ga_done');
+    }
     var cb = '<input type="checkbox"'
         + (dis ? ' disabled' : ' onchange="toggleProdCheck(' + saleId + ', ' + itemIdx + ', \'' + field + '\', this.checked, \'' + (scope || 'main') + '\')"')
         + ' ' + (checked ? 'checked' : '') + '>';
@@ -3494,6 +3636,7 @@ function caCutCountsHtml(partRows, entries) {
 
 function renderProductionSlip(data) {
     var chk = data.checklist || {};
+    psSetSaleDept(chk.sale_id || 0, data.department_id);
     var saleId = chk.sale_id || 0;
     var items = chk.items || [];
     var slips = (data.slips && data.slips.length) ? data.slips : (data.slip ? [data.slip] : []);
@@ -3773,6 +3916,7 @@ function loadAdditionalProductionSlip(saleId) {
 }
 
 function renderAdditionalProductionSlip(saleId, data) {
+    psSetSaleDept(saleId, data.department_id);
     var html = '';
     var additionalCommentsMap = {};
     try { additionalCommentsMap = JSON.parse(data.additional_comments || '{}'); } catch(e) { additionalCommentsMap = {}; }
@@ -3887,10 +4031,85 @@ function renderAdditionalProductionSlip(saleId, data) {
                     }
                     return item.columns[hdr] || '';
                 }
+                // (2026-11-22) HUWAG nang i-sort ayon sa size dito — ang Excel ay
+                // nasa original (alphabetical) order, at iyon ang dapat lumabas.
+                // Doble ang header (POSITION | POSITION)? Ang unang POSITION ay
+                // PANGALAN, ang pangalawa ay COMMITTEE/POSITION. Ilagay sa tamang
+                // column para hindi mag-mukhang clone ang bawat row.
+                var metaCols = prod.columns_meta || [];
+                var posLabelCol = (prod.position_label_col !== undefined) ? prod.position_label_col : -1;
+                // (2026-11-22) Kung walang columns_meta (luma/normal na slip), hulaan
+                // ang role ng bawat column mula sa header text para tama ang LABEL
+                // at hindi lumabas na "COL 4" ang SIZE.
+                if (!metaCols.length) {
+                    var _firstCols = null;
+                    for (var _fi = 0; _fi < rosterData.length; _fi++) {
+                        if (rosterData[_fi].columns) { _firstCols = rosterData[_fi].columns; break; }
+                    }
+                    if (_firstCols) {
+                        var _pairArr = Array.isArray(_firstCols) && _firstCols.length && Array.isArray(_firstCols[0]);
+                        var _n = _pairArr ? _firstCols.length : Object.keys(_firstCols).length;
+                        var _posSeen = 0;
+                        for (var _ci2 = 0; _ci2 < _n; _ci2++) {
+                            var _h = _pairArr ? String(_firstCols[_ci2][0] || '') : Object.keys(_firstCols)[_ci2];
+                            var _hu = _h.toUpperCase().trim().replace(/\s*#\d+$/, '');
+                            if (_hu === 'POSITION' || _hu === 'NAME' || _hu === 'SURNAME') {
+                                _posSeen++;
+                                if (posLabelCol < 0 && _posSeen === 2) posLabelCol = _ci2;
+                            }
+                            metaCols.push({header: _h, css: ''});
+                        }
+                    }
+                }
                 html += '<table class="roster-table" style="width:100%;font-size:9pt;border-collapse:collapse;">';
                 html += '<thead><tr><th>#</th>';
                 if (hasExcelCols) {
-                    allColHeaders.forEach(function(h) { html += '<th>' + escHtml(h) + '</th>'; });
+                    // Kung doble ang Excel header (POSITION | POSITION), pangalanan
+                    // nang tama: una = NAME, pangalawa = POSITION/COMMITTEE.
+                    var _addHasPos = false;
+                    for (var _mi = 0; _mi < rosterData.length; _mi++) {
+                        var _cm = rosterData[_mi].columns;
+                        if (Array.isArray(_cm) && _cm.length > 1) {
+                            var _h0 = String(_cm[0] && _cm[0][0] || '').toUpperCase();
+                            var _h1 = String(_cm[1] && _cm[1][0] || '').toUpperCase();
+                            if ((_h0 === 'POSITION' || _h0 === 'NAME') && _h1 === _h0) { _addHasPos = true; }
+                            break;
+                        }
+                    }
+                    // GAMITIN ANG columns_meta para sa header (totoong role ng bawat
+                    // column). Kung walang meta, fallback sa allColHeaders.
+                    var _hdrSrc = (typeof metaCols !== 'undefined' && metaCols.length) ? metaCols.map(function(m){ return m.header; }) : allColHeaders;
+                    _hdrSrc.forEach(function(h, hi) {
+                        var label = String(h).replace(/\s*#\d+$/, '');
+                        if (_addHasPos && hi === 0) label = (label.toUpperCase() === 'POSITION' ? 'NAME' : label);
+                        else if (_addHasPos && hi === 1) label = 'POSITION';
+                        html += '<th>' + escHtml(label) + '</th>';
+                    });
+                    // (2026-11-22) Kulang ang `<th>` kapag hindi tugma ang bilang
+                    // ng header at cell. Idagdag/alisin para pantay sila — kundi
+                    // lumilipat ang GA/QA1/QA2 sa maling column at may checkbox
+                    // na nagmumukhang nawawala (sale 638).
+                    var _thCount = _hdrSrc.length;
+                    var _tdCount = 0;
+                    if (rosterData.length) {
+                        var _c0 = rosterData[0].columns;
+                        if (Array.isArray(_c0)) _tdCount = _c0.length;
+                        else if (_c0) _tdCount = Object.keys(_c0).length;
+                    }
+                    for (var _k = _thCount; _k < _tdCount; _k++) {
+                        // Kunin ang totoong header mula sa columns kung meron
+                        var _hdrK = '';
+                        if (rosterData.length) {
+                            var _ck = rosterData[0].columns;
+                            if (Array.isArray(_ck) && _ck[_k]) _hdrK = _ck[_k][0] || '';
+                            else if (_ck && !Array.isArray(_ck)) _hdrK = Object.keys(_ck)[_k] || '';
+                        }
+                        _hdrK = String(_hdrK).replace(/\s*#\d+$/, '') || ('COL ' + (_k + 1));
+                        // Doble ang POSITION? pangalanan: una NAME, pangalawa POSITION
+                        if (_addHasPos && _k === 0) _hdrK = 'NAME';
+                        else if (_addHasPos && _k === 1) _hdrK = 'POSITION';
+                        html += '<th>' + escHtml(_hdrK) + '</th>';
+                    }
                 } else {
                     html += '<th>NAME</th><th>SIZE</th><th>QTY</th>';
                 }
@@ -3898,16 +4117,56 @@ function renderAdditionalProductionSlip(saleId, data) {
                 html += '<tbody>';
                 var addChkItems = (data.checklist && data.checklist.items) ? data.checklist.items : [];
                 var rosterItemIdx = prod.roster_item_idx || [];
-                caSortedIdxBySize(rosterData, caRowSize).forEach(function(origRi, dispRi) {
-                    var r = rosterData[origRi];
-                    var ri = origRi;
-                    var rowItem = (rosterItemIdx[ri] !== undefined) ? rosterItemIdx[ri] : -1;
+                function _cellAt(item, ci) {
+                    if (!item.columns) return '';
+                    if (Array.isArray(item.columns)) {
+                        if (Array.isArray(item.columns[0])) return (item.columns[ci] !== undefined) ? item.columns[ci][1] : '';
+                        return '';
+                    }
+                    var ks = Object.keys(item.columns);
+                    return (ks[ci] !== undefined) ? item.columns[ks[ci]] : '';
+                }
+                // Kung sinimulan sa gitna ang loop (o may nawawalang column),
+                // huwag mawala ang SIZE/QTY: kunin mula sa roster entry mismo.
+                function _cellFor(item, ci, hdr) {
+                    var h = String(hdr || '').toUpperCase().replace(/\s*#\d+$/, '');
+                    if (h.indexOf('SIZE') >= 0) {
+                        return item.size ? item.size : _cellAt(item, ci);
+                    }
+                    if (h === 'QTY' || h === 'QUANTITY' || h === 'COUNT') {
+                        var q = (item.qty != null) ? item.qty : ((item.number != null) ? item.number : '');
+                        return (q === '' || q == null) ? _cellAt(item, ci) : q;
+                    }
+                    return _cellAt(item, ci);
+                }
+                function _headerAt(ci) {
+                    if (metaCols[ci]) return metaCols[ci].header;
+                    return allColHeaders[ci] !== undefined ? allColHeaders[ci] : ('COL ' + (ci + 1));
+                }
+                rosterData.forEach(function(r, origRi) {
+                    var rowItem = (rosterItemIdx[origRi] !== undefined) ? rosterItemIdx[origRi] : -1;
                     html += '<tr>';
-                    html += '<td style="text-align:center;">' + (dispRi + 1) + '</td>';
+                    html += '<td style="text-align:center;">' + (origRi + 1) + '</td>';
                     if (hasExcelCols) {
-                        allColHeaders.forEach(function(h) {
-                            html += '<td>' + escHtml(getColValAddon(r, h)) + '</td>';
-                        });
+                        // (2026-11-22) Kung gumagamit ng columns_meta, isagawa ang
+                        // loop sa PAREHONG bilang ng columns (header = row cells).
+                        // Dati, kapag kulang ang columns[] ng isang row, kulang din
+                        // ang <td> kaya lumilipat ang GA/QA1/QA2 sa maling column.
+                        var nCols = Math.max(metaCols.length, allColHeaders.length, (r.columns ? r.columns.length : 0), 1);
+                        while (nCols > 1 && !_cellFor(r, nCols - 1, metaCols[nCols-1] ? metaCols[nCols-1].header : allColHeaders[nCols-1])
+                               && !(metaCols[nCols-1] && String(metaCols[nCols-1].header).toUpperCase().match(/SIZE|QTY/))) {
+                            nCols--;   // alisin ang sumobrang blankong dulo
+                        }
+                        for (var ci = 0; ci < nCols; ci++) {
+                            var v = _cellFor(r, ci, metaCols[ci] ? metaCols[ci].header : allColHeaders[ci]);
+                            // Kung ito ang POSITION label column at may tao sa
+                            // name column, hindi na kailangang ulitin ang pangalan.
+                            if (ci === posLabelCol) {
+                                var nameVal = _cellAt(r, ci - 1);
+                                if (v && nameVal && String(v).toUpperCase() === String(nameVal).toUpperCase()) v = '';
+                            }
+                            html += '<td>' + escHtml(v) + '</td>';
+                        }
                     } else {
                         html += '<td>' + escHtml(r.name || '') + (r.number ? ' - ' + r.number : '') + '</td>';
                         html += '<td>' + escHtml(r.size || '') + '</td>';
@@ -3964,6 +4223,7 @@ function renderAdditionalProductionSlip(saleId, data) {
 function renderProductionSlipHtml(data, showProductLabel) {
     // Reuse the same rendering as renderProductionSlip but return HTML
     var chk = data.checklist || {};
+    psSetSaleDept(chk.sale_id || 0, data.department_id);
     var slip = data.slip || {};
     var saleId = chk.sale_id || 0;
     var items = chk.items || [];
@@ -4231,6 +4491,18 @@ function toggleQaCheck(saleId, type, checked) {
 
 // Counter buttons for production slip comments (FRT/BCK/LS/RS)
 window.psCounts = window.psCounts || {};
+// ---- Parts counting (FRT / BCK / LS / RS + reset) — CLASS full sublimation ONLY ----
+// Andrew 2026-11-08: iPrint & Consol slips must NOT show the counting row.
+// Department ids: iprint=1, consol=2, cinco=3, class=4, mto=5, other=6.
+window.psSaleDept = window.psSaleDept || {};
+function psSetSaleDept(saleId, dept) {
+    if (dept === undefined || dept === null || dept === '') return;
+    window.psSaleDept[saleId] = Number(dept);
+}
+function psCountsAllowed(saleId) {
+    return Number(window.psSaleDept[saleId] || 0) === 4;
+}
+
 function bumpCount(saleId, code) {
     if (!window.psCounts[saleId]) window.psCounts[saleId] = {FRT:0, BCK:0, LS:0, RS:0};
     window.psCounts[saleId][code] = (window.psCounts[saleId][code] || 0) + 1;
@@ -4435,14 +4707,16 @@ function psCommentsHtml(saleId, chk) {
         h += '<div class="ps-comment-input">';
         h += '<input type="text" id="ps-comment-input-' + saleId + '" placeholder="Comment note (e.g. ANDREA)..." onkeydown="if(event.key===\'Enter\')addComment(' + saleId + ')">';
         h += '<button onclick="addComment(' + saleId + ')">Send</button></div>';
-        h += '<div class="ps-count-row">';
-        h += '<span class="ps-count-label">Parts:</span>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(' + saleId + ',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + saleId + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(' + saleId + ',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + saleId + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(' + saleId + ',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + saleId + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(' + saleId + ',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + saleId + '">0</b></button>';
-        h += '<button type="button" class="ps-count-clear" onclick="resetCounts(' + saleId + ')" title="Reset counts">↺</button>';
-        h += '</div>';
+        if (psCountsAllowed(saleId)) {
+            h += '<div class="ps-count-row">';
+            h += '<span class="ps-count-label">Parts:</span>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(' + saleId + ',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + saleId + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(' + saleId + ',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + saleId + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(' + saleId + ',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + saleId + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(' + saleId + ',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + saleId + '">0</b></button>';
+            h += '<button type="button" class="ps-count-clear" onclick="resetCounts(' + saleId + ')" title="Reset counts">↺</button>';
+            h += '</div>';
+        }
     }
     return h;
 }
@@ -4508,14 +4782,16 @@ function psProductCommentsHtml(saleId, itemId, map, legacyComments) {
         h += '<div class="ps-comment-input">';
         h += '<input type="text" id="ps-prod-input-' + key + '" placeholder="Comment note (e.g. ANDREA)..." onkeydown="if(event.key===\'Enter\')addProductComment(' + saleId + ',' + idArg + ')">';
         h += '<button onclick="addProductComment(' + saleId + ',' + idArg + ')">Send</button></div>';
-        h += '<div class="ps-count-row">';
-        h += '<span class="ps-count-label">Parts:</span>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-clear" onclick="resetCounts(\'' + key + '\')" title="Reset counts">↺</button>';
-        h += '</div>';
+        if (psCountsAllowed(saleId)) {
+            h += '<div class="ps-count-row">';
+            h += '<span class="ps-count-label">Parts:</span>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-clear" onclick="resetCounts(\'' + key + '\')" title="Reset counts">↺</button>';
+            h += '</div>';
+        }
     }
     return h;
 }
@@ -4568,14 +4844,16 @@ function psProjectCommentsHtml(saleId, itemId, map) {
         h += '<div class="ps-comment-input">';
         h += '<input type="text" id="ps-proj-input-' + key + '" placeholder="Comment note (e.g. ANDREA)..." onkeydown="if(event.key===\'Enter\')addProjectComment(' + saleId + ',' + idArg + ')">';
         h += '<button onclick="addProjectComment(' + saleId + ',' + idArg + ')">Send</button></div>';
-        h += '<div class="ps-count-row">';
-        h += '<span class="ps-count-label">Parts:</span>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-clear" onclick="resetCounts(\'' + key + '\')" title="Reset counts">↺</button>';
-        h += '</div>';
+        if (psCountsAllowed(saleId)) {
+            h += '<div class="ps-count-row">';
+            h += '<span class="ps-count-label">Parts:</span>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-clear" onclick="resetCounts(\'' + key + '\')" title="Reset counts">↺</button>';
+            h += '</div>';
+        }
     }
     return h;
 }

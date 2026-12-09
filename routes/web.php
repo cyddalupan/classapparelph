@@ -1,5 +1,6 @@
 <?php
 
+
 Route::middleware(['auth', 'coo.access', 'cpo.access', 'cmo.access', 'prodmanager.access', 'qa.access'])->group(function () {
 # API: Products for sales box (public)
 Route::get("/api/products-for-box/{boxType}", [App\Http\Controllers\ProductPricingController::class, "getProductsForBox"])->name("product-pricing.api.products-for-box");
@@ -19,9 +20,25 @@ Route::get('/', function () {
     return view('welcome');
 });
 
+// (2026-12-02, Andrew) Warehouse TV account — HOME page ay ang slideshow.
+// Standalone route (walang qa.access) para hindi abutin ng role allowlist.
+Route::get('/warehouse-tv', function () {
+    if (!auth()->check()) {
+        return redirect()->route('login');
+    }
+    if (!method_exists(auth()->user(), 'isQueueSlideshowOnly') || !auth()->user()->isQueueSlideshowOnly()) {
+        abort(403, 'Unauthorized access.');
+    }
+    return redirect()->route('production.queue-slideshow', ['per' => 9, 'sec' => 7]);
+})->middleware(['auth'])->name('warehouse.tv');
+
 Route::get('/dashboard', function () {
+    // (2026-12-02, Andrew) Warehouse TV account = slideshow lang. Walang dashboard.
+    if (auth()->check() && method_exists(auth()->user(), 'isQueueSlideshowOnly') && auth()->user()->isQueueSlideshowOnly()) {
+        return redirect()->route('production.queue-slideshow', ['per' => 9, 'sec' => 7]);
+    }
     return view('dashboard');
-})->middleware(['auth', 'qa.access'])->name('dashboard');
+})->middleware(['auth'])->name('dashboard');
 
 // TEST PAGE FOR DEBUGGING
 Route::middleware(['auth'])->get('/test-navigation', function () {
@@ -906,6 +923,27 @@ Route::middleware(['auth', 'coo.access', 'cpo.access', 'cmo.access', 'prodmanage
 
         // LIST route (MUST be before {id} route)
         Route::get('/sales/prototype/list', [App\Http\Controllers\PrototypeSalesController::class, 'list'])->name('sales.prototype.list');
+        // (2026-11-28, Andrew) Read-only: text list ng mga order na nasa FOR FORMAT → QA.
+        // Admin-only (may sariling gate sa controller).
+        Route::get('/sales/prototype/in-production-list', [App\Http\Controllers\PrototypeSalesController::class, 'inProductionList'])->middleware('auth')->name('sales.prototype.in-production-list');
+        // (2026-11-30, Andrew) ADMIN-ONLY Production Queue — list na may mockup,
+        // project name, at fabric. Read-only; walang ginagalaw sa existing pages.
+        Route::get('/production/queue-list', [App\Http\Controllers\PrototypeSalesController::class, 'productionQueueList'])->middleware('auth')->name('production.queue-list');
+        // (2026-11-30, Andrew) Admin-only TV slideshow: 6 o 9 cards kada slide,
+        // priority 1-15 muna, tapos susunod na priority batches. Read-only.
+        // (2026-12-02, Andrew) Warehouse TV = staff role. Kung nasa qa.access group
+        // ito, 403 agad. Sariling group na auth lang; ang Controller gate
+        // (canViewQueueSlideshow) ang boss. Walang binago sa ibang routes.
+        Route::get('/production/queue-slideshow', [App\Http\Controllers\PrototypeSalesController::class, 'productionQueueSlideshow'])->name('production.queue-slideshow');
+        // (2026-11-30, Andrew) Download na isang HTML file — i-play sa TV via USB, walang net.
+        Route::get('/production/queue-slideshow/download', [App\Http\Controllers\PrototypeSalesController::class, 'productionQueueSlideshowOffline'])->middleware('auth')->name('production.queue-slideshow.download');
+        // (2026-11-30, Andrew) MP4 na pwedeng i-play sa TV mula sa USB (5 / 6 / 9 kada slide).
+        Route::get('/production/queue-slideshow/video', [App\Http\Controllers\PrototypeSalesController::class, 'productionQueueSlideshowVideo'])->middleware('auth')->name('production.queue-slideshow.video');
+        // (2026-11-30, Andrew) Lightweight "may nagbago?" checker para LIVE ang TV page.
+        Route::get('/production/queue-slideshow/data', [App\Http\Controllers\PrototypeSalesController::class, 'productionQueueSlideshowData'])->middleware('auth')->name('production.queue-slideshow.data');
+        // (2026-12-03, Andrew) Admin note sa TV slideshow — hiwalay na POST, admin-only
+        // sa controller. Lalabas bilang huling slide (5/6/9 layout).
+        Route::post('/production/queue-slideshow/note', [App\Http\Controllers\PrototypeSalesController::class, 'productionQueueSlideshowNoteSave'])->middleware('auth')->name('production.queue-slideshow.note');
 
         // PENDING PAYMENT page (Andrew 2026-10-09) — DISPATCH orders grouped per agent
         // (ipa-attach ang payment + ipa-sagot ang notification). MUST be before {id} route.
@@ -968,6 +1006,10 @@ Route::middleware(['auth', 'coo.access', 'cpo.access', 'cmo.access', 'prodmanage
         // PAYMENT REVIEW (balance close-out) routes — lahat MUST be before {id} route
         Route::get('/sales/prototype/payment-reviews/accountant', [App\Http\Controllers\PaymentReviewController::class, 'accountantQueue'])->name('sales.prototype.payment-review.accountant');
         Route::get('/sales/prototype/payment-reviews/executive', [App\Http\Controllers\PaymentReviewController::class, 'executiveQueue'])->name('sales.prototype.payment-review.executive');
+        // (2026-12-08, Andrew) READ-ONLY list ng replacement requests (sino ang
+        // nag-submit, kailan, at status). Admin-only gate sa controller. Walang
+        // binabago sa approve/reject flow — nasa sale page pa rin iyon.
+        Route::get('/sales/prototype/replacement-approvals', [App\Http\Controllers\PrototypeSalesController::class, 'replacementApprovals'])->middleware('auth')->name('sales.prototype.replacement-approvals');
         Route::post('/sales/prototype/payment-review/request/{saleId}', [App\Http\Controllers\PaymentReviewController::class, 'store'])->name('sales.prototype.payment-review.request');
         Route::post('/sales/prototype/payment-review/decision/{reviewId}', [App\Http\Controllers\PaymentReviewController::class, 'accountantDecision'])->name('sales.prototype.payment-review.decision');
         Route::post('/sales/prototype/payment-review/mark-reviewed/{reviewId}', [App\Http\Controllers\PaymentReviewController::class, 'markReviewed'])->name('sales.prototype.payment-review.mark-reviewed');
@@ -993,6 +1035,9 @@ Route::middleware(['auth', 'coo.access', 'cpo.access', 'cmo.access', 'prodmanage
 
         // ARCHIVE routes
         Route::get('/sales/prototype/archived', [App\Http\Controllers\PrototypeSalesController::class, 'archived'])->name('sales.prototype.archived');
+        // BULK ARCHIVE (Andrew 2026-11-19) — GET = preview/count, POST = execute.
+        // Kailangan itaas bago ang `{id}` route para hindi mabasa ang "archive-completed" bilang id.
+        Route::match(['get', 'post'], '/sales/prototype/archive-completed', [App\Http\Controllers\PrototypeSalesController::class, 'archiveCompleted'])->name('sales.prototype.archive-completed');
         Route::post('/sales/prototype/{id}/archive', [App\Http\Controllers\PrototypeSalesController::class, 'archive'])->name('sales.prototype.archive');
         Route::post('/sales/prototype/{id}/restore', [App\Http\Controllers\PrototypeSalesController::class, 'restore'])->name('sales.prototype.restore');
 
@@ -1058,6 +1103,14 @@ Route::middleware(['auth', 'coo.access', 'cpo.access', 'cmo.access', 'prodmanage
         Route::post('/sales/team/board/announcement/{id}/pin', [App\Http\Controllers\TeamBoardController::class, 'togglePin'])->middleware('auth')->name('sales.team.board.announcement.pin');
         Route::delete('/sales/team/board/announcement/{id}', [App\Http\Controllers\TeamBoardController::class, 'deleteAnnouncement'])->middleware('auth')->name('sales.team.board.announcement.delete');
         Route::get('/sales/team/archived', [App\Http\Controllers\PrototypeSalesController::class, 'agentArchived'])->middleware('auth')->name('sales.team.archived');
+
+        // (2026-11-26, Andrew) "My Active Jobs" — list view ng mga order na nasa
+        // FOR FORMAT / PRINTING / PRESSING / CUTTING / SEWING / QA pa lang.
+        // Read-only: display lang, walang babaguhin sa sale.
+        Route::get('/sales/team/active-jobs', [App\Http\Controllers\PrototypeSalesController::class, 'agentActiveJobs'])->middleware('auth')->name('sales.team.active-jobs');
+        // (2026-11-27, Andrew) Sariling Pending Payment ng agent (read-only) — button sa
+        // /sales/team kahanay ng My Archived / Active Jobs / Production Feedback.
+        Route::get('/sales/team/pending-payment', [App\Http\Controllers\PrototypeSalesController::class, 'agentPendingPayment'])->middleware('auth')->name('sales.team.pending-payment');
         Route::post('/sales/team/{id}/delay', [App\Http\Controllers\PrototypeSalesController::class, 'markDelayed'])->middleware('auth')->name('sales.team.delay');
         Route::post('/sales/team/{id}/submit-time', [App\Http\Controllers\PrototypeSalesController::class, 'submitTime'])->middleware('auth')->name('sales.team.submit-time');
         Route::get('/sales/prototype/agent/create', [App\Http\Controllers\PrototypeSalesController::class, 'agentCreate'])->name('sales.prototype.agent.create');

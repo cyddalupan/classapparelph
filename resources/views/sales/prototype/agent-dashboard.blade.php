@@ -203,6 +203,15 @@
             <a href="{{ route('sales.team.archived') }}" class="action-btn" title="My Archived — mga order mo na ni-archive ng CEO/COO (read-only)" style="border-color:#6c757d;color:#495057;">
                 <i class="fas fa-box-archive"></i> My Archived
             </a>
+            {{-- (2026-11-26, Andrew) Text-list ng mga order na FOR FORMAT / PRINTING /
+                 PRESSING / CUTTING / SEWING / QA pa lang. Read-only view. --}}
+            <a href="{{ route('sales.team.active-jobs') }}" class="action-btn" title="My Active Jobs — text list ng mga order na hindi pa DISPATCH (FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA)" style="border-color:#0ea5e9;color:#0284c7;">
+                <i class="fas fa-list-ol"></i> Active Jobs
+            </a>
+            {{-- (2026-11-27, Andrew) Sariling Pending Payment — read-only, sariling account lang. --}}
+            <a href="{{ route('sales.team.pending-payment') }}" class="action-btn" title="My Pending Payment — mga sale mo na DISPATCH/UNPAID pa at may balanse pa ang customer" style="border-color:#16a34a;color:#15803d;">
+                <i class="fas fa-file-invoice-dollar"></i> My Pending Payment
+            </a>
             <a href="{{ route('sales.prototype.production-feedback.list', ['scope' => 'mine']) }}" class="action-btn" title="Production Feedback" style="border-color:#d97706;color:#d97706;">
                 <i class="fas fa-clipboard-check"></i> Production Feedback
             </a>
@@ -212,7 +221,414 @@
         </div>
     </div>
 
-    <!-- Pipeline Legend -->
+{{-- TEAM BOARD SPOTLIGHT — Andrew 2026-11-13 (v2: floating toast + effects)
+     Lumulutang sa screen (fixed, kanang taas) pag nag-open/reload ng /sales/team.
+     May effect: slide-in, shine sweep, medal pop, confetti para sa Top 1.
+     Read-only — galing sa Team Board ranking. --}}
+@if(!empty($teamSpotlight) || !empty($pendingBalance))
+<div id="tbFloatStack" class="tb-stack">
+@endif
+
+@if(!empty($teamSpotlight))
+@php
+    $__tsTop3   = $teamSpotlight['top3'] ?? [];
+    $__tsChamp  = $teamSpotlight['champion'] ?? null;
+    $__tsShowAmt = !empty($teamSpotlight['show_amounts']);
+    $__tsMedal  = [1 => '🥇', 2 => '🥈', 3 => '🥉'];
+    $__tsRankCls = [1 => 'rk1', 2 => 'rk2', 3 => 'rk3'];
+@endphp
+<div id="tbSpotlight" class="tb-float" role="status" aria-live="polite">
+    <button type="button" class="tb-float-x" onclick="closeTbSpot()" aria-label="Close">&times;</button>
+
+    <div class="tb-float-glow"></div>
+
+    <div class="tb-float-head">
+        <span class="tb-float-rocket">🚀</span>
+        <div style="min-width:0;">
+            <div class="tb-float-title">Team Board — Top Performers</div>
+            <div class="tb-float-sub">{{ $teamSpotlight['period_label'] }} • {{ $teamSpotlight['days_left'] }} days left</div>
+        </div>
+    </div>
+
+    @if($__tsChamp)
+    <div class="tb-float-champ">
+        <div class="tb-float-av">
+            @if(!empty($__tsChamp['avatar_path']))
+                <img src="{{ asset('storage/' . ltrim($__tsChamp['avatar_path'], '/')) }}" alt="{{ $__tsChamp['name'] }}"
+                     data-init="{{ $__tsChamp['initials'] }}"
+                     onerror="this.style.display='none';this.parentNode.textContent=this.getAttribute('data-init');">
+            @else
+                {{ $__tsChamp['initials'] }}
+            @endif
+            <span class="tb-float-crown">👑</span>
+        </div>
+        <div style="min-width:0;flex:1;">
+            <div class="tb-float-lbl">#1 THIS MONTH</div>
+            <div class="tb-float-name">{{ $__tsChamp['name'] }}</div>
+            <div class="tb-float-stat">
+                @if($__tsShowAmt)₱{{ number_format($__tsChamp['revenue'], 2) }} • @endif {{ $__tsChamp['orders'] }} {{ \Illuminate\Support\Str::plural('order', $__tsChamp['orders']) }}
+            </div>
+        </div>
+    </div>
+    @endif
+
+    @if(count($__tsTop3) > 1)
+    <div class="tb-float-list">
+        @foreach($__tsTop3 as $__t)
+        <div class="tb-float-row {{ $__tsRankCls[$__t['rank']] ?? '' }}">
+            <span class="tb-float-medal">{{ $__tsMedal[$__t['rank']] ?? ('#' . $__t['rank']) }}</span>
+            <span class="tb-float-rname">{{ $__t['name'] }}</span>
+            <span class="tb-float-ramt">
+                @if($__tsShowAmt)₱{{ number_format($__t['revenue'], 2) }}@else {{ $__t['orders'] }} orders @endif
+            </span>
+        </div>
+        @endforeach
+    </div>
+    @endif
+
+    @if(!empty($teamSpotlight['week_leader']) || !empty($teamSpotlight['top_mover']))
+    <div class="tb-float-badges">
+        @if(!empty($teamSpotlight['week_leader']))
+        @php $__wl = $teamSpotlight['week_leader']; @endphp
+        <div class="tb-float-badge wl">
+            <div class="tb-badge-ico">🔥</div>
+            <div style="min-width:0;flex:1;">
+                <div class="tb-badge-lbl">Week Leader</div>
+                <div class="tb-badge-name">{{ $__wl['name'] }}</div>
+                <div class="tb-badge-sub">{{ $__wl['range'] }}@if($teamSpotlight['show_amounts']) • ₱{{ number_format($__wl['amount'], 2) }} @endif</div>
+            </div>
+        </div>
+        @endif
+
+        @if(!empty($teamSpotlight['top_mover']))
+        @php $__tm = $teamSpotlight['top_mover']; @endphp
+        <div class="tb-float-badge tm">
+            <div class="tb-badge-ico">📈</div>
+            <div style="min-width:0;flex:1;">
+                <div class="tb-badge-lbl">Top Mover</div>
+                <div class="tb-badge-name">{{ $__tm['name'] }}</div>
+                <div class="tb-badge-sub">@if($teamSpotlight['show_amounts'])+₱{{ number_format($__tm['delta'], 2) }} vs last week @else Tumaas ang benta vs last week @endif</div>
+            </div>
+        </div>
+        @endif
+    </div>
+    @endif
+
+    <div class="tb-float-foot">
+        <a href="{{ route('sales.team.board') }}" class="tb-float-link">View Team Board →</a>
+        <span class="tb-float-hint">Kaya mo rin 'yan! 💪</span>
+    </div>
+</div>
+
+{{-- PENDING BALANCE — Andrew 2026-11-13
+     Reminder ng natitirang bayad kada department (iPrint / Consol / Class).
+     Nasa ilalim ng Team Board card; read-only at sariling sales lang. --}}
+@if(!empty($pendingBalance))
+<div id="tbBalance" class="tb-bal" role="status" aria-live="polite">
+    <button type="button" class="tb-bal-x" onclick="closeTbBal()" aria-label="Close">&times;</button>
+
+    <div class="tb-bal-head">
+        <span class="tb-bal-ico">💳</span>
+        <div style="min-width:0;flex:1;">
+            <div class="tb-bal-title">Pending Balance</div>
+            <div class="tb-bal-sub">{{ $pendingBalance['orders'] }} {{ \Illuminate\Support\Str::plural('order', $pendingBalance['orders']) }} may natitirang bayad</div>
+        </div>
+        <div class="tb-bal-total">₱{{ number_format($pendingBalance['total'], 2) }}</div>
+    </div>
+
+    <div class="tb-bal-list">
+        @foreach($pendingBalance['rows'] as $__b)
+        <div class="tb-bal-row">
+            <span class="tb-bal-dot" style="background:{{ $__b['color'] }};"></span>
+            <span class="tb-bal-dept">
+                <i class="fas {{ $__b['icon'] }}" style="color:{{ $__b['color'] }};font-size:10px;"></i>
+                {{ $__b['label'] }}
+                <span class="tb-bal-cnt">{{ $__b['orders'] }}</span>
+            </span>
+            <span class="tb-bal-amt">₱{{ number_format($__b['amount'], 2) }}</span>
+        </div>
+        @endforeach
+    </div>
+
+    <div class="tb-bal-foot">
+        <span class="tb-bal-hint">⚠️ Bayaran na para iwas aberya!</span>
+    </div>
+</div>
+@endif
+
+@if(!empty($teamSpotlight) || !empty($pendingBalance))
+</div>{{-- /tb-stack --}}
+@endif
+
+<!-- confetti canvas (Top 1 celebration) -->
+<canvas id="tbConfetti" class="tb-confetti"></canvas>
+
+<style>
+/* ===== FLOATING STACK (spotlight + balance) ===== */
+.tb-stack{
+    position:fixed; top:18px; right:18px; width:340px; max-width:calc(100vw - 24px);
+    z-index:2147483000; display:flex; flex-direction:column; gap:10px;
+    max-height:calc(100vh - 36px); overflow-y:auto; overflow-x:hidden;
+    scrollbar-width:thin; pointer-events:none;
+}
+.tb-stack > *{ pointer-events:auto; }
+
+/* ===== FLOATING TOAST ===== */
+.tb-float{
+    position:relative; width:100%;
+    border-radius:16px; padding:15px 16px 13px; color:#fff;
+    background:linear-gradient(140deg,#4c1d95 0%,#6d28d9 48%,#2563eb 100%);
+    box-shadow:0 18px 50px rgba(37,20,80,.42), 0 0 0 1px rgba(255,255,255,.14) inset;
+    overflow:hidden; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    animation:tbSlideIn .6s cubic-bezier(.16,1,.3,1) both;
+    transform-origin:top right;
+}
+@keyframes tbSlideIn{0%{opacity:0;transform:translate(120%,-16px) scale(.86);}70%{opacity:1;}100%{opacity:1;transform:none;}}
+.tb-float.out{animation:tbSlideOut .38s cubic-bezier(.4,0,1,1) forwards;}
+@keyframes tbSlideOut{to{opacity:0;transform:translate(120%,-10px) scale(.88);}}
+
+/* shine sweep */
+.tb-float::before{
+    content:''; position:absolute; top:0; left:-60%; width:45%; height:100%;
+    background:linear-gradient(100deg,transparent,rgba(255,255,255,.30),transparent);
+    transform:skewX(-18deg); animation:tbShine 3.4s ease-in-out .9s infinite; pointer-events:none;
+}
+@keyframes tbShine{0%{left:-60%;}45%,100%{left:130%;}}
+
+.tb-float-glow{
+    position:absolute; top:-70px; right:-60px; width:210px; height:210px; pointer-events:none;
+    background:radial-gradient(circle,rgba(253,230,138,.34) 0%,transparent 66%);
+    animation:tbPulse 3.6s ease-in-out infinite;
+}
+@keyframes tbPulse{0%,100%{opacity:.5;transform:scale(1);}50%{opacity:.95;transform:scale(1.14);}}
+
+.tb-float-x{
+    position:absolute; top:9px; right:10px; width:24px; height:24px; border-radius:50%;
+    background:rgba(255,255,255,.16); border:none; color:#fff; font-size:15px; line-height:1;
+    cursor:pointer; z-index:3; transition:background .18s, transform .18s;
+}
+.tb-float-x:hover{background:rgba(255,255,255,.34);transform:rotate(90deg);}
+
+.tb-float-head{display:flex;align-items:center;gap:9px;margin-bottom:11px;position:relative;z-index:2;}
+.tb-float-rocket{font-size:20px;animation:tbBob 2.4s ease-in-out infinite;}
+@keyframes tbBob{0%,100%{transform:translateY(0) rotate(-4deg);}50%{transform:translateY(-4px) rotate(4deg);}}
+.tb-float-title{font-weight:800;font-size:13px;letter-spacing:.25px;}
+.tb-float-sub{font-size:11px;color:rgba(255,255,255,.78);}
+
+.tb-float-champ{
+    display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:12px;margin-bottom:9px;
+    background:rgba(255,255,255,.14);border:1px solid rgba(253,230,138,.45);position:relative;z-index:2;
+    animation:tbChampPop .7s cubic-bezier(.34,1.56,.64,1) .28s both;
+}
+@keyframes tbChampPop{0%{opacity:0;transform:scale(.9) translateY(8px);}100%{opacity:1;transform:none;}}
+.tb-float-av{
+    position:relative;width:46px;height:46px;border-radius:50%;flex-shrink:0;overflow:visible;
+    background:rgba(255,255,255,.24);border:2px solid #fde68a;
+    display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;
+    box-shadow:0 0 0 0 rgba(253,230,138,.65); animation:tbRing 2.6s ease-out infinite;
+}
+.tb-float-av img{width:100%;height:100%;object-fit:cover;border-radius:50%;}
+@keyframes tbRing{0%{box-shadow:0 0 0 0 rgba(253,230,138,.6);}70%{box-shadow:0 0 0 12px rgba(253,230,138,0);}100%{box-shadow:0 0 0 0 rgba(253,230,138,0);}}
+.tb-float-crown{
+    position:absolute;top:-11px;left:50%;transform:translateX(-50%);font-size:15px;
+    animation:tbCrown 2.2s ease-in-out infinite;
+}
+@keyframes tbCrown{0%,100%{transform:translateX(-50%) translateY(0) rotate(-6deg);}50%{transform:translateX(-50%) translateY(-3px) rotate(6deg);}}
+.tb-float-lbl{font-size:9.5px;font-weight:800;letter-spacing:1px;color:#fde68a;text-transform:uppercase;}
+.tb-float-name{font-size:15px;font-weight:800;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tb-float-stat{font-size:11.5px;color:rgba(255,255,255,.86);}
+
+.tb-float-list{display:flex;flex-direction:column;gap:4px;position:relative;z-index:2;}
+.tb-float-row{
+    display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:9px;font-size:12px;
+    background:rgba(255,255,255,.08);animation:tbRowIn .5s ease-out both;
+}
+.tb-float-row.rk1{background:rgba(253,230,138,.17);animation-delay:.42s;}
+.tb-float-row.rk2{animation-delay:.54s;}
+.tb-float-row.rk3{animation-delay:.66s;}
+@keyframes tbRowIn{0%{opacity:0;transform:translateX(-14px);}100%{opacity:1;transform:none;}}
+.tb-float-medal{width:19px;text-align:center;font-size:13px;flex-shrink:0;}
+.tb-float-rname{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tb-float-ramt{font-weight:700;font-variant-numeric:tabular-nums;color:#fde68a;white-space:nowrap;}
+
+.tb-float-badges{display:flex;flex-direction:column;gap:5px;margin-top:4px;position:relative;z-index:2;animation:tbRowIn .5s ease-out .8s both;}
+.tb-float-badge{
+    display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:10px;
+    font-size:12px;border:1px solid rgba(255,255,255,.2);
+}
+.tb-float-badge.wl{background:linear-gradient(100deg,rgba(251,146,60,.28),rgba(251,146,60,.10));}
+.tb-float-badge.tm{background:linear-gradient(100deg,rgba(52,211,153,.26),rgba(52,211,153,.09));}
+.tb-badge-ico{font-size:16px;flex-shrink:0;animation:tbBadgePop 2.4s ease-in-out infinite;}
+@keyframes tbBadgePop{0%,100%{transform:scale(1) rotate(0);}50%{transform:scale(1.16) rotate(-6deg);}}
+.tb-badge-lbl{font-size:9px;font-weight:800;letter-spacing:.9px;text-transform:uppercase;color:rgba(255,255,255,.8);}
+.tb-badge-name{font-size:12.5px;font-weight:800;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tb-badge-sub{font-size:10.5px;color:rgba(255,255,255,.82);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tb-float-foot{
+    display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;
+    position:relative;z-index:2;flex-wrap:wrap;
+}
+.tb-float-link{
+    color:#fff;font-weight:700;font-size:11.5px;text-decoration:none;
+    background:rgba(255,255,255,.2);padding:5px 11px;border-radius:8px;transition:background .18s,transform .18s;
+}
+.tb-float-link:hover{background:rgba(255,255,255,.34);color:#fff;transform:translateY(-1px);}
+.tb-float-hint{font-size:11px;color:rgba(255,255,255,.82);}
+
+/* ===== PENDING BALANCE CARD ===== */
+.tb-bal{
+    position:relative; width:100%; border-radius:16px; padding:13px 15px 11px;
+    background:linear-gradient(150deg,#ffffff 0%,#f8fafc 100%);
+    border:1px solid #e2e8f0; border-left:4px solid #f59e0b;
+    box-shadow:0 14px 38px rgba(15,23,42,.18);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    animation:tbBalIn .55s cubic-bezier(.16,1,.3,1) .22s both;
+    overflow:hidden;
+}
+@keyframes tbBalIn{0%{opacity:0;transform:translateX(60px);}100%{opacity:1;transform:none;}}
+.tb-bal::before{
+    content:''; position:absolute; left:0; top:0; bottom:0; width:4px;
+    background:linear-gradient(180deg,#fbbf24,#f59e0b); animation:tbBalBar 2.8s ease-in-out infinite;
+}
+@keyframes tbBalBar{0%,100%{opacity:.65;}50%{opacity:1;}}
+.tb-bal.out{animation:tbBalOut .32s ease-in forwards;}
+@keyframes tbBalOut{to{opacity:0;transform:translateX(60px);}}
+.tb-bal-x{
+    position:absolute; top:8px; right:9px; width:22px; height:22px; border-radius:50%;
+    background:#f1f5f9; border:none; color:#94a3b8; font-size:14px; line-height:1;
+    cursor:pointer; transition:background .18s, color .18s, transform .18s;
+}
+.tb-bal-x:hover{background:#fee2e2;color:#dc2626;transform:rotate(90deg);}
+.tb-bal-head{display:flex;align-items:center;gap:9px;margin-bottom:9px;}
+.tb-bal-ico{font-size:17px;animation:tbBalCoin 2.6s ease-in-out infinite;}
+@keyframes tbBalCoin{0%,100%{transform:rotate(0);}25%{transform:rotate(-9deg);}75%{transform:rotate(9deg);}}
+.tb-bal-title{font-size:12px;font-weight:800;color:#0f172a;letter-spacing:.25px;}
+.tb-bal-sub{font-size:10.5px;color:#64748b;}
+.tb-bal-total{
+    font-size:15px;font-weight:800;color:#b45309;font-variant-numeric:tabular-nums;
+    white-space:nowrap;margin-left:auto;padding-right:16px;
+}
+.tb-bal-list{display:flex;flex-direction:column;gap:3px;}
+.tb-bal-row{
+    display:flex;align-items:center;gap:7px;padding:5px 9px;border-radius:8px;
+    background:#f8fafc;font-size:11.5px;transition:background .16s;
+}
+.tb-bal-row:hover{background:#f1f5f9;}
+.tb-bal-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;}
+.tb-bal-dept{flex:1;font-weight:600;color:#334155;display:flex;align-items:center;gap:5px;min-width:0;}
+.tb-bal-cnt{
+    font-size:9.5px;font-weight:700;color:#64748b;background:#e2e8f0;
+    border-radius:9px;padding:1px 6px;flex-shrink:0;
+}
+.tb-bal-amt{font-weight:800;color:#0f172a;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.tb-bal-foot{
+    display:flex;justify-content:center;align-items:center;gap:8px;
+    margin-top:9px;padding-top:8px;border-top:1px dashed #e2e8f0;flex-wrap:wrap;
+}
+.tb-bal-hint{
+    font-size:11px;font-weight:800;color:#b45309;
+    background:#fffbeb;border:1px solid #fcd34d;border-radius:7px;
+    padding:4px 9px;display:inline-flex;align-items:center;gap:4px;
+    animation:tbHintPulse 2.2s ease-in-out infinite;
+}
+@keyframes tbHintPulse{
+    0%,100%{box-shadow:0 0 0 0 rgba(251,191,36,.55);transform:scale(1);}
+    50%{box-shadow:0 0 0 5px rgba(251,191,36,0);transform:scale(1.035);}
+}
+
+.tb-confetti{position:fixed;inset:0;pointer-events:none;z-index:2147482999;display:none;}
+
+@media (max-width:575.98px){
+    .tb-stack{top:auto;bottom:12px;right:10px;left:10px;width:auto;max-height:70vh;gap:8px;}
+    @keyframes tbSlideIn{0%{opacity:0;transform:translateY(120%);}100%{opacity:1;transform:none;}}
+}
+@media (prefers-reduced-motion:reduce){
+    .tb-float,.tb-float::before,.tb-float-rocket,.tb-float-glow,.tb-float-av,.tb-float-crown,.tb-float-row{animation:none!important;}
+}
+</style>
+
+<script>
+(function(){
+    var el = document.getElementById('tbSpotlight');
+    if (!el) return;
+
+    // Top 1 — celebration confetti (isang beses lang bawat session/day)
+    var KEY = 'tbSpotShown_' + (new Date()).toDateString();
+    var seen = false;
+    try { seen = sessionStorage.getItem(KEY) === '1'; } catch(e){}
+
+    function confetti(){
+        var cv = document.getElementById('tbConfetti');
+        if (!cv) return;
+        var ctx = cv.getContext('2d');
+        var W = cv.width = window.innerWidth, H = cv.height = window.innerHeight;
+        cv.style.display = 'block';
+        var colors = ['#fde68a','#f472b6','#a78bfa','#34d399','#60a5fa','#fb923c'];
+        var parts = [];
+        for (var i = 0; i < 90; i++){
+            parts.push({
+                x: W - 170 + (Math.random() - .5) * 180,
+                y: 40 + Math.random() * 60,
+                vx: (Math.random() - .5) * 7,
+                vy: Math.random() * -7 - 2,
+                r: 2 + Math.random() * 4,
+                c: colors[(Math.random() * colors.length) | 0],
+                rot: Math.random() * 6.28,
+                vr: (Math.random() - .5) * .3,
+                life: 0
+            });
+        }
+        var raf, done = 0;
+        function tick(){
+            ctx.clearRect(0, 0, W, H);
+            done++;
+            var alive = 0;
+            for (var i = 0; i < parts.length; i++){
+                var p = parts[i];
+                p.vy += 0.16; p.x += p.vx; p.y += p.vy; p.vx *= 0.995; p.rot += p.vr; p.life++;
+                if (p.y < H + 30 && p.life < 240){
+                    alive++;
+                    ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+                    ctx.fillStyle = p.c; ctx.globalAlpha = Math.max(0, 1 - p.life / 240);
+                    ctx.fillRect(-p.r, -p.r * .6, p.r * 2, p.r * 1.2);
+                    ctx.restore();
+                }
+            }
+            if (alive > 0 && done < 260) { raf = requestAnimationFrame(tick); }
+            else { ctx.clearRect(0, 0, W, H); cv.style.display = 'none'; cancelAnimationFrame(raf); }
+        }
+        tick();
+    }
+
+    if (!seen) {
+        setTimeout(confetti, 620);
+        try { sessionStorage.setItem(KEY, '1'); } catch(e){}
+    }
+
+    // Auto-dismiss para hindi sagabal — pero puwede i-close agad sa ×
+    window.__tbAutoClose = setTimeout(function(){ closeTbSpot(true); }, 22000);
+
+    window.closeTbBal = function(auto){
+        var b = document.getElementById('tbBalance');
+        if (!b || b.classList.contains('out')) return;
+        clearTimeout(window.__tbBalAutoClose);
+        b.classList.add('out');
+        setTimeout(function(){ b.style.display = 'none'; }, 340);
+    };
+    // Pareho sa Top 1-3 card: kusang nawawala pagkalipas ng ilang segundo,
+    // pero puwede ring i-close agad sa × (Andrew 2026-11-13).
+    window.__tbBalAutoClose = setTimeout(function(){ closeTbBal(true); }, 22000);
+
+    window.closeTbSpot = function(auto){
+        var box = document.getElementById('tbSpotlight');
+        if (!box || box.classList.contains('out')) return;
+        clearTimeout(window.__tbAutoClose);
+        box.classList.add('out');
+        setTimeout(function(){ box.style.display = 'none'; }, 400);
+    };
+})();
+</script>
+@endif
+
     <div class="pipeline-legend">
         <span class="legend-title">Progress Guide:</span>
         <div class="legend-steps">

@@ -1011,6 +1011,12 @@ const dc = {'iPrint':'#0d6efd','Consol':'#198754','Cinco':'#dc3545','Class':'#6f
 // Same production stage map as manager order list (stage → kanban status)
 const PROD_STAGE_MAP = @json($prodStageMap);
 const STATUS_TO_STAGE = @json($statusToStage);
+// PER-DEPARTMENT stage list (Andrew 2026-11-08): Class = lumang flow, iPrint/Consol = bagong list
+const STAGE_ORDER_CLASS = ['FOR SAMPLE','FOR APPROVAL','FOR FORMAT','PRINTING','PRESSING','CUTTING','SEWING','QA','HOLD','DISPATCH','UNPAID','DONE','SUBCON'];
+const STAGE_ORDER_NEW   = ['HOLD','STOCK PREPARATION','STOCK LACKING','SAMPLE PRINT MUNA','FOR APPROVAL','FOR FORMAT','PRINTING','PRESSING','QA','DISPATCH','UNPAID','DONE','SUBCON'];
+function stageOrderFor(deptId) {
+    return [1, 2].indexOf(parseInt(deptId, 10)) !== -1 ? STAGE_ORDER_NEW : STAGE_ORDER_CLASS;
+}
 // Sales Agents/Reps: read-only calendar — no prices, no card dragging
 const IS_SALES_AGENT = @json(auth()->user() && (auth()->user()->isSalesAgent() || auth()->user()->isSalesRepresentative()));
 const IS_GA = @json(auth()->user() && auth()->user()->isGa());
@@ -1026,6 +1032,8 @@ const CAN_SPLIT = @json(auth()->user() && (auth()->user()->isManager() || auth()
 const CAN_CLOSE_DATE = CAN_SPLIT;
 var psCurrentUserName = @json(auth()->user()->name ?? '');
 const STAGE_COLORS = {
+    'STOCK PREPARATION': '#0891b2', 'STOCK LACKING': '#dc3545', 'SAMPLE PRINT MUNA': '#ea580c',
+    'SUBCON': '#6c757d',
     'FOR SAMPLE': '#fd7e14', 'FOR APPROVAL': '#fd7e14',
     'FOR FORMAT': '#0d6efd', 'PRINTING': '#0d6efd',
     'PRESSING': '#6f42c1', 'CUTTING': '#6f42c1', 'SEWING': '#6f42c1',
@@ -1117,9 +1125,20 @@ function applyCalAgentFilter() {
 }
 
 function filterDept(dept) {
+    const changed = String(activeDept) !== String(dept);
     activeDept = dept;
     document.querySelectorAll('.dept-tab').forEach(t=>t.classList.remove('active'));
     document.querySelector(`.dept-tab[data-dept="${dept}"]`).classList.add('active');
+    // Andrew 2026-11-13: kapag nagpalit ng department, i-clear ang SUMMARY toggles
+    // (garments/fabrics/parts/printsizes/stage/prio/agent). Kung hindi, nananatili ang
+    // lumang filter at na-z-zero ang summary (hal. SEWING mula sa Class, tapos lumipat sa iPrint).
+    if (changed) {
+        calFilters = { prio: false, garments: {}, fabrics: {}, parts: {}, stage: {}, agent: '', printsizes: {} };
+        const prio = document.getElementById('calPrioFilter');
+        if (prio) prio.checked = false;
+        const ag = document.getElementById('calAgentFilter');
+        if (ag) ag.value = '';
+    }
     loadCal();
 }
 
@@ -1230,7 +1249,7 @@ function renderWeek(monday, projects) {
                 const canSplitHere = CAN_SPLIT && !IS_SALES_AGENT && !IS_GA && !IS_QA && String(dept).toLowerCase() === 'class';
                 
                 html += `<div class="day-project ${isMoved?'moved':''}${splitChunk?' is-split':''}" style="background:${color}15;border-left:3px solid ${splitChunk ? '#e67e22' : (isMoved ? '#fd7e14' : color)};"
-                    draggable="${(IS_SALES_AGENT || IS_GA || IS_QA || splitChunk) ? 'false' : 'true'}" data-id="${p.id}" data-split="${splitChunk ? '1' : '0'}" data-prio="${p.priority || ''}" data-agent="${p.sales_agent_id || ''}" data-g1="${pt.g1}" data-g2="${pt.g2}" data-g3="${pt.g3}" data-garments="${bd.garments.join(',')}" data-fabrics="${bd.fabrics.join(',')}" data-parts="${bd.parts.join(',')}" data-stage="${(p.production_stage || STATUS_TO_STAGE[p.kanban_status] || 'HOLD').replace(/"/g,'&quot;')}" onclick="${(IS_SALES_AGENT || IS_GA || IS_QA) ? '' : `showDetail(${p.id})`}" title="${name}${splitChunk ? ' — ✂ araw ' + splitIdx + '/' + splitTotal : ''}${(IS_SALES_AGENT || IS_GA) ? '' : ' - ' + curr(amt)}">`;
+                    draggable="${(IS_SALES_AGENT || IS_GA || IS_QA || splitChunk) ? 'false' : 'true'}" data-id="${p.id}" data-split="${splitChunk ? '1' : '0'}" data-prio="${p.priority || ''}" data-agent="${p.sales_agent_id || ''}" data-g1="${pt.g1}" data-g2="${pt.g2}" data-g3="${pt.g3}" data-garments="${bd.garments.join(',')}" data-fabrics="${bd.fabrics.join(',')}" data-parts="${bd.parts.join(',')}" data-printsizes="${bd.printsizes.join(',')}" data-stage="${(p.production_stage || STATUS_TO_STAGE[p.kanban_status] || 'HOLD').replace(/"/g,'&quot;')}" onclick="${(IS_SALES_AGENT || IS_GA || IS_QA) ? '' : `showDetail(${p.id})`}" title="${name}${splitChunk ? ' — ✂ araw ' + splitIdx + '/' + splitTotal : ''}${(IS_SALES_AGENT || IS_GA) ? '' : ' - ' + curr(amt)}">`;
                 if (isMoved) {
                     html += `<span class="dp-moved-badge" title="Original: ${orig ? orig.toLocaleDateString('en-US',{month:'short',day:'numeric'}) : '—'}">↗ Moved</span>`;
                 }
@@ -1270,17 +1289,39 @@ function renderWeek(monday, projects) {
                 // Production stage tagging (same rules as manager order list) — hidden for sales agents/reps
                 // Sa split cards: sa unang chunk lang para hindi maulit-ulit sa bawat araw
                 const curStage = p.production_stage || STATUS_TO_STAGE[p.kanban_status] || 'HOLD';
-                // Photo lock — same rule as manager order list: locked for EVERYONE (incl. admin/manager) when photos missing
-                const lockedNoPhotos = !p.has_photos;
+                // Tiered photo lock — KAPAREHAS ng manager order list (Andrew 2026-11-08):
+                //  • walang File Screenshot  → LOCKED lahat (disabled ang buong dropdown)
+                //  • may File Screenshot pero walang Sample Color / Approved Design
+                //      → pwede pa rin sa FOR SAMPLE / FOR APPROVAL / SAMPLE PRINT MUNA;
+                //        naka-lock lang ang Design pataas (hindi na kailangang pumunta sa Kanban)
+                const hasFileShot = (p.has_file_shot !== undefined) ? !!p.has_file_shot : !!(p.has_photos);
+                const hasColorShot = (p.has_color_shot !== undefined) ? !!p.has_color_shot : !!(p.has_photos);
+                const lockedNoPhotos = !hasFileShot;
+                const colorLockStages = ['design', 'production', 'quality_check', 'ready_for_delivery', 'delivered', 'completed'];
                 if (!IS_SALES_AGENT && !IS_GA && (!splitChunk || splitIdx === 1)) {
                     let stageOpts = '';
-                    Object.keys(PROD_STAGE_MAP).forEach(function(st) {
-                        const stStatus = PROD_STAGE_MAP[st];
+                    const __order = stageOrderFor(p.department_id);
+                    // Legacy stage na hindi kasama sa bagong list — ipakita pa rin para sa row na ito
+                    if (curStage && __order.indexOf(curStage) === -1) {
+                        stageOpts += `<option value="${curStage}" data-status="${PROD_STAGE_MAP[curStage] || 'production'}" selected>${curStage}</option>`;
+                    }
+                    __order.forEach(function(st) {
+                        const stStatus = PROD_STAGE_MAP[st] || 'new';
                         let dis = '';
-                        if (stStatus === 'completed' && parseFloat(p.balance_due_computed ?? p.balance_due ?? 0) > 0) dis = 'disabled';
+                        const balDue = parseFloat(p.balance_due_computed ?? p.balance_due ?? 0);
+                        if (stStatus === 'completed' && balDue > 0) {
+                            dis = 'disabled';
+                        } else if (hasFileShot && !hasColorShot && colorLockStages.indexOf(stStatus) !== -1) {
+                            dis = 'disabled';
+                        } else if (st === 'SUBCON') {
+                            dis = 'disabled';
+                        }
                         stageOpts += `<option value="${st}" data-status="${stStatus}" ${st === curStage ? 'selected' : ''} ${dis}>${st}</option>`;
                     });
-                    html += `<select class="dp-stage-select" data-sale-id="${p.id}" data-current="${curStage}" ${lockedNoPhotos ? 'disabled' : ''} title="${lockedNoPhotos ? '🔒 Kulang photos (File Screenshot / Sample Color) — i-move sa kanban board' : 'Production status → kanban'}" onclick="event.stopPropagation()" style="${lockedNoPhotos ? 'background:#e9ecef;color:#adb5bd;cursor:not-allowed;' : ''}">${stageOpts}</select>`;
+                    const lockTitle = lockedNoPhotos
+                        ? '🔒 Kulang File Screenshot — i-upload muna bago mag-tag ng production status'
+                        : (!hasColorShot ? 'Sample/Approval stages lang muna — kailangan ng Sample Color / Approved Design bago lumampas' : 'Production status → kanban');
+                    html += `<select class="dp-stage-select" data-sale-id="${p.id}" data-current="${curStage}" ${lockedNoPhotos ? 'disabled' : ''} title="${lockTitle}" onclick="event.stopPropagation()" style="${lockedNoPhotos ? 'background:#e9ecef;color:#adb5bd;cursor:not-allowed;' : ''}">${stageOpts}</select>`;
                 }
                 html += `</div>`;
             });
@@ -1823,7 +1864,7 @@ function showToast(msg, type) {
 
 // ========== SUMMARY ==========
 // === SUMMARY CLICKABLE FILTERS ===
-var calFilters = { prio: false, garments: {}, fabrics: {}, parts: {}, stage: {}, agent: '' };
+var calFilters = { prio: false, garments: {}, fabrics: {}, parts: {}, stage: {}, agent: '', printsizes: {} };
 
 // Extract per-project garment/fabric/parts lists (same logic as summary breakdown)
 var GARMENT_GROUP1 = ['TSHIRT ROUNDNECK', 'TSHIRT VNECK', 'JERSEY UP'];
@@ -1854,7 +1895,7 @@ function getGarmentTotals(projects) {
 }
 
 function getProjBreakdown(p) {
-    var bd = { garments: {}, fabrics: {}, parts: {} };
+    var bd = { garments: {}, fabrics: {}, parts: {}, printsizes: {} };
     (p.services || []).forEach(function(it) {
         var sf = it.sublimationForm || {};
         var g = (sf.garment && sf.garment.name) ? String(sf.garment.name).trim() : '';
@@ -1871,8 +1912,16 @@ function getProjBreakdown(p) {
             // Only a literal KNITTED COLLAR spec counts — SUBLI/SUBILI PRINT collars are a different option
             if (v.indexOf('KNITTED COLLAR') !== -1) bd.parts['KNITTED COLLAR'] = 1;
         });
+        // Print sizes (Logo, A4, Half A4, A3, ...) — Andrew 2026-11-13
+        var psz = it.printing && it.printing.printSizes;
+        if (Array.isArray(psz)) {
+            psz.forEach(function(s) {
+                var k = String(s == null ? '' : s).trim();
+                if (k) bd.printsizes[k] = 1;
+            });
+        }
     });
-    return { garments: Object.keys(bd.garments), fabrics: Object.keys(bd.fabrics), parts: Object.keys(bd.parts) };
+    return { garments: Object.keys(bd.garments), fabrics: Object.keys(bd.fabrics), parts: Object.keys(bd.parts), printsizes: Object.keys(bd.printsizes) };
 }
 
 function hasActive(obj) { for (var k in obj) { if (obj[k]) return true; } return false; }
@@ -1898,6 +1947,10 @@ function applyCalFilters() {
             var pl2 = (card.getAttribute('data-parts') || '').split(',');
             if (!matchesAny(calFilters.parts, pl2)) show = false;
         }
+        if (show && hasActive(calFilters.printsizes)) {
+            var sl = (card.getAttribute('data-printsizes') || '').split(',');
+            if (!matchesAny(calFilters.printsizes, sl)) show = false;
+        }
         if (show && hasActive(calFilters.stage)) {
             var stl = (card.getAttribute('data-stage') || '').split(',');
             if (!matchesAny(calFilters.stage, stl)) show = false;
@@ -1922,6 +1975,7 @@ function getFilteredProjects() {
         if (hasActive(calFilters.garments) && !matchesAny(calFilters.garments, bd.garments)) return false;
         if (hasActive(calFilters.fabrics) && !matchesAny(calFilters.fabrics, bd.fabrics)) return false;
         if (hasActive(calFilters.parts) && !matchesAny(calFilters.parts, bd.parts)) return false;
+        if (hasActive(calFilters.printsizes) && !matchesAny(calFilters.printsizes, bd.printsizes)) return false;
         if (hasActive(calFilters.stage)) {
             var pStage = p.production_stage || STATUS_TO_STAGE[p.kanban_status] || 'HOLD';
             if (!calFilters.stage[pStage]) return false;
@@ -1996,7 +2050,7 @@ function updateSummary(projects) {
     const totalAmt = projects.reduce((s,p)=>s+parseFloat(p.subtotal || p.total_amount || 0),0);
     const totalDep = projects.reduce((s,p)=>s+parseFloat(p.deposit_paid||0),0);
 
-    const db = {}, garb = {}, fab = {}, partb = {}, stb = {};
+    const db = {}, garb = {}, fab = {}, partb = {}, stb = {}, prsz = {};
     projects.forEach(p => {
         const d = p.department_name || 'other';
         db[d] = (db[d] || 0) + 1;
@@ -2028,6 +2082,16 @@ function updateSummary(projects) {
                 // Only a literal KNITTED COLLAR spec counts — SUBLI/SUBILI PRINT collars are a different option
                 if (v.indexOf('KNITTED COLLAR') !== -1) parts.push('KNITTED COLLAR');
             });
+            // Print sizes (Logo, A4, Half A4, A3, ...) — Andrew 2026-11-13.
+            // PIRASO ang bilang (hindi items): printQty (fallback sa item quantity).
+            const psz = it.printing && it.printing.printSizes;
+            if (Array.isArray(psz)) {
+                const pq = parseInt((it.printing && it.printing.printQty) || it.quantity || it.qty) || 0;
+                psz.forEach(function (s) {
+                    const key = String(s == null ? '' : s).trim();
+                    if (key) prsz[key] = (prsz[key] || 0) + pq;
+                });
+            }
             // De-duplicate per item so qty is not double-counted
             const seen = {};
             parts.forEach(pn => { if (!seen[pn]) { seen[pn] = 1; partb[pn] = (partb[pn] || 0) + qty; } });
@@ -2069,6 +2133,26 @@ function updateSummary(projects) {
         sortedParts.forEach(pn => {
             const q = partb[pn];
             html += `<div class="summary-item summary-item-compact summ-toggle" data-f-type="parts" data-f-val="${pn.replace(/"/g,'&quot;')}"><span>${pn}</span><span class="value">${q} pc${q>1?'s':''}</span></div>`;
+        });
+    }
+
+    // By Print Size (Logo, A4, Half A4, A3 — piraso kada size)
+    if (Object.keys(prsz).length) {
+        // Standard order muna (Logo -> Half A4 -> A4 -> A3), tapos alphabetical para sa iba.
+        const sizeOrder = ['Logo', 'Half A4', 'A4', 'A3', 'A2', 'A1'];
+        const sortedSizes = Object.keys(prsz).sort(function (a, b) {
+            const ia = sizeOrder.indexOf(a), ib = sizeOrder.indexOf(b);
+            if (ia !== -1 || ib !== -1) {
+                if (ia === -1) return 1;
+                if (ib === -1) return -1;
+                return ia - ib;
+            }
+            return prsz[b] - prsz[a];
+        });
+        html += `<h6 style="font-size:0.8rem;color:#666;margin:0.8rem 0 0.5rem;"><i class="fas fa-expand me-1"></i> By Print Size</h6>`;
+        sortedSizes.forEach(sz => {
+            const q = prsz[sz];
+            html += `<div class="summary-item summary-item-compact summ-toggle" data-f-type="printsizes" data-f-val="${sz.replace(/"/g,'&quot;')}"><span>${sz}</span><span class="value">${q} pc${q>1?'s':''}</span></div>`;
         });
     }
 
@@ -2511,6 +2595,7 @@ function caCutCountsHtml(partRows, entries) {
 
 function renderProductionSlip(data) {
     var chk = data.checklist || {};
+    psSetSaleDept(chk.sale_id || 0, data.department_id);
     var saleId = chk.sale_id || 0;
     var items = chk.items || [];
     var slips = (data.slips && data.slips.length) ? data.slips : (data.slip ? [data.slip] : []);
@@ -2790,6 +2875,7 @@ function loadAdditionalProductionSlip(saleId) {
 }
 
 function renderAdditionalProductionSlip(saleId, data) {
+    psSetSaleDept(saleId, data.department_id);
     var html = '';
     
     // Header banner
@@ -2979,6 +3065,7 @@ function renderAdditionalProductionSlip(saleId, data) {
 function renderProductionSlipHtml(data, showProductLabel) {
     // Reuse the same rendering as renderProductionSlip but return HTML
     var chk = data.checklist || {};
+    psSetSaleDept(chk.sale_id || 0, data.department_id);
     var slip = data.slip || {};
     var saleId = chk.sale_id || 0;
     var items = chk.items || [];
@@ -3469,14 +3556,16 @@ function psProductCommentsHtml(saleId, itemId, map, legacyComments) {
         h += '<div class="ps-comment-input">';
         h += '<input type="text" id="ps-prod-input-' + key + '" placeholder="Comment note (e.g. ANDREA)..." onkeydown="if(event.key===\'Enter\')addProductComment(' + saleId + ',' + idArg + ')">';
         h += '<button onclick="addProductComment(' + saleId + ',' + idArg + ')">Send</button></div>';
-        h += '<div class="ps-count-row">';
-        h += '<span class="ps-count-label">Parts:</span>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-clear" onclick="resetCounts(\'' + key + '\')" title="Reset counts">↺</button>';
-        h += '</div>';
+        if (psCountsAllowed(saleId)) {
+            h += '<div class="ps-count-row">';
+            h += '<span class="ps-count-label">Parts:</span>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-clear" onclick="resetCounts(\'' + key + '\')" title="Reset counts">↺</button>';
+            h += '</div>';
+        }
     }
     return h;
 }
@@ -3691,6 +3780,18 @@ function addProductComment(saleId, itemId) {
 }
 
 window.psCounts = window.psCounts || {};
+// ---- Parts counting (FRT / BCK / LS / RS + reset) — CLASS full sublimation ONLY ----
+// Andrew 2026-11-08: iPrint & Consol slips must NOT show the counting row.
+// Department ids: iprint=1, consol=2, cinco=3, class=4, mto=5, other=6.
+window.psSaleDept = window.psSaleDept || {};
+function psSetSaleDept(saleId, dept) {
+    if (dept === undefined || dept === null || dept === '') return;
+    window.psSaleDept[saleId] = Number(dept);
+}
+function psCountsAllowed(saleId) {
+    return Number(window.psSaleDept[saleId] || 0) === 4;
+}
+
 function bumpCount(saleId, code) {
     if (!window.psCounts[saleId]) window.psCounts[saleId] = {FRT:0, BCK:0, LS:0, RS:0};
     window.psCounts[saleId][code] = (window.psCounts[saleId][code] || 0) + 1;

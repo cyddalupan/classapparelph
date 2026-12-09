@@ -221,6 +221,26 @@
                                                     </a>
                                                 @endif
                                             </div>
+                                            @php $pvPHist = $pvPaymentEditHist[$payment->payment_id ?? $payment->id] ?? null; @endphp
+                                            @if($pvPHist)
+                                                <div class="small mt-2 p-2 rounded" style="background:#e7f6fb;border-left:3px solid #0dcaf0;">
+                                                    <i class="fas fa-pen text-info me-1"></i>
+                                                    <strong>Ni-edit na</strong> — na-confirm ni <strong>{{ $pvPHist['by'] }}</strong>
+                                                    @if($pvPHist['at'])
+                                                        · {{ \Carbon\Carbon::parse($pvPHist['at'])->format('M d, g:i A') }}
+                                                    @endif
+                                                    @if($pvPHist['new'])
+                                                        <div class="text-muted mt-1">Nabago: <strong style="color:#055160;">{{ $pvPHist['new'] }}</strong>
+                                                            @if($pvPHist['old'])
+                                                                <span class="ms-1">(dati: <span class="text-decoration-line-through">{{ $pvPHist['old'] }}</span>)</span>
+                                                            @endif
+                                                        </div>
+                                                    @endif
+                                                    @if(!empty($pvPHist['remarks']))
+                                                        <div class="text-muted fst-italic">"{{ \Illuminate\Support\Str::limit($pvPHist['remarks'], 140) }}"</div>
+                                                    @endif
+                                                </div>
+                                            @endif
                                             <div class="small text-muted mt-1">
                                                 <i class="fas fa-clock"></i> Na-post: {{ \Carbon\Carbon::parse($payment->created_at)->format('M d, g:i A') }}
                                             </div>
@@ -422,6 +442,40 @@
                                                     · {{ \Carbon\Carbon::parse($pr->reject_requested_at)->format('M d, g:i A') }}
                                                 @endif
                                             </div>
+                                            @php
+                                                // Hanapin ang reject log na pinaka-malapit sa reject_requested_at
+                                                // ng pending na ito (max 5 min) — para tama ang dahilan kahit
+                                                // dalawang beses na-reject ang parehong sale.
+                                                $pvReason = null;
+                                                $pvCands = $pvRejectReasons[$pr->sale_id] ?? [];
+                                                // (2026-12-04, Andrew) Ang dahilan ng NAG-REJECT (reject_requested)
+                                                // lang ang pinipili — hindi ang remark ng nag-confirm.
+                                                $pvCands = array_values(array_filter($pvCands, function ($c) {
+                                                    return ($c['action'] ?? '') === 'reject_requested';
+                                                }));
+                                                if ($pr->reject_requested_at && !empty($pvCands)) {
+                                                    $pvTarget = \Carbon\Carbon::parse($pr->reject_requested_at);
+                                                    $pvBest = null; $pvBestDiff = 6;
+                                                    foreach ($pvCands as $c) {
+                                                        if (!$c['at']) continue;
+                                                        $d = abs($c['at']->diffInMinutes($pvTarget));
+                                                        if ($d <= $pvBestDiff) { $pvBestDiff = $d; $pvBest = $c; }
+                                                    }
+                                                    $pvReason = $pvBest;
+                                                } elseif (!$pr->reject_requested_at) {
+                                                    $pvReason = $pvRejectReasonsFlat[$pr->sale_id] ?? null;
+                                                }
+                                                $pvScopeMatch = (bool) $pvReason;
+                                            @endphp
+                                            @if($pvScopeMatch)
+                                                <div class="small mt-2 p-2 rounded" style="background:#fdecea; border-left:3px solid #dc3545;">
+                                                    <strong class="text-danger"><i class="fas fa-ban me-1"></i>Dahilan ng pag-reject:</strong>
+                                                    <div class="mt-1" style="white-space:pre-wrap;">{{ $pvReason['remarks'] }}</div>
+                                                    <div class="text-muted mt-1" style="font-size:.72rem;">
+                                                        — {{ $pvReason['by'] }}@if($pvReason['at']) · {{ \Carbon\Carbon::parse($pvReason['at'])->format('M d, g:i A') }}@endif
+                                                    </div>
+                                                </div>
+                                            @endif
                                         </div>
                                         <div class="text-end" style="min-width: 120px;">
                                             <button class="btn btn-sm btn-outline-danger w-100 mb-1"
@@ -523,6 +577,26 @@
                                                     · {{ \Carbon\Carbon::parse($pe->edit_requested_at)->format('M d, g:i A') }}
                                                 @endif
                                             </div>
+                                            @php $pvPEHist = $pvEditConfirmHistory[$pe->sale_id] ?? null; @endphp
+                                            @if($pvPEHist)
+                                                <div class="small mt-1 p-2 rounded" style="background:#e7f6fb;border-left:3px solid #0dcaf0;">
+                                                    <i class="fas fa-check-double text-info me-1"></i>
+                                                    Na-confirm na ni <strong>{{ $pvPEHist['by'] }}</strong>
+                                                    @if($pvPEHist['at'])
+                                                        · {{ \Carbon\Carbon::parse($pvPEHist['at'])->format('M d, g:i A') }}
+                                                    @endif
+                                                    @if($pvPEHist['new'])
+                                                        <div class="text-muted mt-1">Nabago: <strong style="color:#055160;">{{ $pvPEHist['new'] }}</strong>
+                                                            @if($pvPEHist['old'])
+                                                                <span class="ms-1">(dati: <span class="text-decoration-line-through">{{ $pvPEHist['old'] }}</span>)</span>
+                                                            @endif
+                                                        </div>
+                                                    @endif
+                                                    @if(!empty($pvPEHist['remarks']))
+                                                        <div class="text-muted fst-italic">"{{ \Illuminate\Support\Str::limit($pvPEHist['remarks'], 140) }}"</div>
+                                                    @endif
+                                                </div>
+                                            @endif
                                         </div>
                                         <div class="text-end" style="min-width: 120px;">
                                             <button class="btn btn-sm btn-outline-info w-100 mb-1"
@@ -620,6 +694,34 @@
                                                     <i class="fas fa-check-circle text-success"></i> Verified by {{ $payment->verified_by_name }}
                                                     @if($payment->verified_at)
                                                         on {{ \Carbon\Carbon::parse($payment->verified_at)->format('M d, g:i A') }}
+                                                    @endif
+                                                </div>
+                                            @endif
+                                            @php $pvVHist = $pvEditConfirmHistory[$payment->sale_id] ?? null; @endphp
+                                            @if($pvVHist && $pvVHist['new'])
+                                                <div class="small mt-1 p-2 rounded" style="background:#e7f6fb;border-left:3px solid #0dcaf0;">
+                                                    <i class="fas fa-pen text-info me-1"></i>
+                                                    Na-confirm na ni <strong>{{ $pvVHist['by'] }}</strong>
+                                                    @if($pvVHist['at'])
+                                                        · {{ \Carbon\Carbon::parse($pvVHist['at'])->format('M d, g:i A') }}
+                                                    @endif
+                                                    <div class="text-muted">Nabago: <strong style="color:#055160;">{{ $pvVHist['new'] }}</strong>
+                                                        @if($pvVHist['old'])
+                                                            <span class="ms-1">(dati: <span class="text-decoration-line-through">{{ $pvVHist['old'] }}</span>)</span>
+                                                        @endif
+                                                    </div>
+                                                </div>
+                                            @endif
+                                            @if(!empty($payment->last_edit_confirmer_id))
+                                                <div class="small text-muted mt-1">
+                                                    <span class="badge bg-info text-dark">
+                                                        <i class="fas fa-pen"></i> Ni-edit
+                                                    </span>
+                                                    huling na-confirm ni
+                                                    <strong>{{ App\Models\User::find($payment->last_edit_confirmer_id)?->display_label ?? App\Models\User::find($payment->last_edit_confirmer_id)?->name ?? 'Verifier' }}</strong>
+                                                    — tingnan ang detalye sa itaas
+                                                    @if($payment->updated_at)
+                                                        · {{ \Carbon\Carbon::parse($payment->updated_at)->format('M d, g:i A') }}
                                                     @endif
                                                 </div>
                                             @endif
@@ -867,6 +969,65 @@
 
 @push('scripts')
 <script>
+// === SCROLL PRESERVATION (Andrew 2026-11-22) ===
+// Dati, bumabalik sa pinaka-itaas ang page tuwing nag-reload pagkatapos ng
+// verify / reject / confirm reject / edit confirm, kaya kailangang mag-scroll
+// pababa ulit. Sine-save namin ang scroll position sa sessionStorage bago
+// mag-reload at ibinabalik pagkatapos. Pure UI lang — walang binabago sa data.
+(function () {
+    var SCROLL_KEY = 'pv_scroll_' + location.pathname;
+    function restore() {
+        var pos = 0;
+        try {
+            var raw = sessionStorage.getItem(SCROLL_KEY);
+            if (!raw) return;
+            sessionStorage.removeItem(SCROLL_KEY);
+            pos = parseInt(raw, 10);
+        } catch (e) { return; }
+        if (isNaN(pos) || pos <= 0) return;
+
+        // Ang page ay mabigat (mga larawan/table) — kaya paulit-ulit na subukan
+        // hanggang sapat na ang taas ng dokumento para maabot ang posisyon.
+        // Dati: isang beses lang (2 rAF) -> naunahan ang layout at bumabalik sa
+        // mataas/pera-perang posisyon. (Andrew 2026-11-22)
+        var tries = 0;
+        var maxTries = 50;          // ~10s kabuuan
+        function attempt() {
+            tries++;
+            var docH = Math.max(
+                document.body ? document.body.scrollHeight : 0,
+                document.documentElement ? document.documentElement.scrollHeight : 0
+            );
+            var target = Math.min(pos, Math.max(docH - window.innerHeight, 0));
+            window.scrollTo(0, target);
+            var ok = Math.abs((window.scrollY || 0) - target) <= 2;
+            if (ok || tries >= maxTries) return;
+            setTimeout(attempt, 200);
+        }
+        // Simulan agad, tapos ulitin pagkatapos ng DOMContentLoaded/load at kapag
+        // may bagong laman na naipasok (mga image/table). Ang huling attempt ang
+        // pinakamalapit na posisyon.
+        attempt();
+        document.addEventListener('DOMContentLoaded', function () { setTimeout(attempt, 30); });
+        window.addEventListener('load', function () { setTimeout(attempt, 50); setTimeout(attempt, 400); });
+    }
+    if (document.readyState === 'complete' || document.readyState === 'interactive') {
+        restore();
+    } else {
+        document.addEventListener('DOMContentLoaded', restore);
+    }
+    window.pvReload = function (delay) {
+        setTimeout(function () {
+            try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY || window.pageYOffset || 0)); } catch (e) {}
+            location.reload();
+        }, delay == null ? 1000 : delay);
+    };
+    window.addEventListener('beforeunload', function () {
+        try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY || window.pageYOffset || 0)); } catch (e) {}
+    });
+})();
+</script>
+<script>
 // === VERIFY / REJECT ===
 function verifyPayment(paymentId, saleId, action, remark) {
     if (action === 'reject') {
@@ -890,7 +1051,7 @@ function verifyPayment(paymentId, saleId, action, remark) {
         })
         .then(function(res) {
             showToast('success', res.data.message || 'Done!');
-            setTimeout(function() { location.reload(); }, 1000);
+            window.pvReload(1000);
         })
         .catch(function(err) {
             var msg = err.response && err.response.data && err.response.data.error ? err.response.data.error : 'An error occurred';
@@ -927,7 +1088,7 @@ function verifyLayoutPay(jobId, action) {
         })
         .then(function(res) {
             showToast('success', action === 'verify' ? 'Layout payment verified ✓' : 'Layout payment rejected.');
-            setTimeout(function() { location.reload(); }, 1000);
+            window.pvReload(1000);
         })
         .catch(function(err) {
             var msg = err.response && err.response.data && err.response.data.error ? err.response.data.error : 'An error occurred';
@@ -1017,7 +1178,7 @@ document.getElementById('tagForm').addEventListener('submit', function(e) {
         .then(function(res) {
             bootstrap.Modal.getInstance(document.getElementById('tagModal')).hide();
             showToast('success', res.data.message || 'Re-tagged!');
-            setTimeout(function() { location.reload(); }, 1000);
+            window.pvReload(1000);
         })
         .catch(function(err) {
             var msg = err.response && err.response.data && err.response.data.error ? err.response.data.error : 'An error occurred';
@@ -1076,7 +1237,7 @@ document.getElementById('editForm').addEventListener('submit', function(e) {
         .then(function(res) {
             bootstrap.Modal.getInstance(document.getElementById('editModal')).hide();
             showToast('success', res.data.message || 'Updated!');
-            setTimeout(function() { location.reload(); }, 1000);
+            window.pvReload(1000);
         })
         .catch(function(err) {
             var msg = err.response && err.response.data && err.response.data.error ? err.response.data.error : 'An error occurred';
@@ -1133,7 +1294,7 @@ function confirmReject(paymentId, saleId, reason) {
         })
         .then(function(res) {
             showToast('success', res.data.message || 'Rejection confirmed!');
-            setTimeout(function() { location.reload(); }, 1000);
+            window.pvReload(1000);
         })
         .catch(function(err) {
             var msg = err.response && err.response.data && err.response.data.error ? err.response.data.error : 'An error occurred';
@@ -1151,7 +1312,7 @@ function cancelReject(paymentId, saleId) {
         })
         .then(function(res) {
             showToast('success', res.data.message || 'Rejection request cancelled!');
-            setTimeout(function() { location.reload(); }, 1000);
+            window.pvReload(1000);
         })
         .catch(function(err) {
             var msg = err.response && err.response.data && err.response.data.error ? err.response.data.error : 'An error occurred';
@@ -1191,7 +1352,7 @@ function confirmEdit(paymentId, saleId, reason) {
         })
         .then(function(res) {
             showToast('success', res.data.message || 'Edit confirmed and applied!');
-            setTimeout(function() { location.reload(); }, 1000);
+            window.pvReload(1000);
         })
         .catch(function(err) {
             var msg = err.response && err.response.data && err.response.data.error ? err.response.data.error : 'An error occurred';
@@ -1209,7 +1370,7 @@ function cancelEdit(paymentId, saleId) {
         })
         .then(function(res) {
             showToast('success', res.data.message || 'Edit request cancelled!');
-            setTimeout(function() { location.reload(); }, 1000);
+            window.pvReload(1000);
         })
         .catch(function(err) {
             var msg = err.response && err.response.data && err.response.data.error ? err.response.data.error : 'An error occurred';

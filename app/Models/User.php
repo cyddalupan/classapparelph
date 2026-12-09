@@ -156,6 +156,33 @@ class User extends Authenticatable implements MustVerifyEmail
     /**
      * Check if user has GA (Graphic Artist / GA Agent) role
      */
+    /**
+     * (2026-11-30, Andrew) GA (Mark Lorenz) at QA (Mary Ann) ay pwedeng pumasok sa
+     * sariling Dashboard para makita ang bagong "Production Queue TV" button.
+     * Id-based — hindi lumalawak sa lahat ng GA/QA.
+     */
+    /**
+     * (2026-12-02, Andrew) Ang Warehouse TV account ay hindi pumapasok sa Dashboard —
+     * slideshow lang ang gamit. Tinatago ito sa "Main" nav ng slideshow page.
+     */
+    public function isQueueSlideshowOnly(): bool
+    {
+        $names = (array) config('production_queue.slideshow_only_usernames', ['warehouse']);
+
+        return in_array(strtolower((string) $this->username), array_map('strtolower', $names), true);
+    }
+
+    public function canAccessDashboardForQueueTv(): bool
+    {
+        $ids = (array) config('production_queue.allowed_user_ids', [22, 31]);
+
+        if ($this->isAdmin()) {
+            return true;
+        }
+
+        return in_array((int) $this->id, array_map('intval', $ids), true);
+    }
+
     public function isGa(): bool
     {
         return $this->role === 'ga';
@@ -205,6 +232,33 @@ class User extends Authenticatable implements MustVerifyEmail
     }
 
     /**
+     * Kanban viewer with full features, pero HINDI pwedeng mag-tick ng
+     * Production Slip at Freebie Slip checkboxes, at hindi pwedeng
+     * mag-comment (comment box / Send button / Parts section).
+     * Andrew 2026-11-13: CPO (Jemel Solana) at CMO (AJ Lastima).
+     */
+    public function isKanbanReadOnlySlip(): bool
+    {
+        return $this->isCpo() || $this->isCmo();
+    }
+
+    /**
+     * GA-only privilege para sa CPO/CMO accounts (Andrew 2026-11-26).
+     * Si AJ Lastima (CMO) ay kailangang makapag-tick ng GA sa Production at
+     * Additional Slip — pero read-only pa rin sa QA1/QA2 at comments.
+     *
+     * Allow-list lang ito para hindi bumukas ang CPO/CMO ng wala sa utos.
+     */
+    public function canTickGaSlip(): bool
+    {
+        if (!$this->isKanbanReadOnlySlip()) {
+            return false;
+        }
+        $allowed = (array) config('production.ga_slip_cpo_cmo_user_ids', [11]);
+        return in_array((int) $this->id, array_map('intval', $allowed), true);
+    }
+
+    /**
      * Board Member — users na ang position/title ay may "BOARD MEMBER".
      * Gate ito para sa Board Member page (side nav). Andrew 2026-09-30.
      */
@@ -216,6 +270,127 @@ class User extends Authenticatable implements MustVerifyEmail
     public function isProdManager(): bool
     {
         return $this->role === 'prod_manager';
+    }
+
+    /**
+     * Production dashboard scope (Andrew 2026-11-08).
+     *
+     * Returns the department CODES a user is allowed to view on /production.
+     * null  = no restriction (Overview — all departments).
+     * array = locked to those departments only, at walang switcher.
+     *
+     * - Class Production Manager / QA  -> ['class'] (existing behaviour)
+     * - users.department = 'iPrint'    -> ['iprint']
+     * - users.department = 'Consol'    -> ['consol']
+     * Other department values are ignored para walang mabagong access sa iba.
+     */
+    public function productionDeptScope(): ?array
+    {
+        // Unahin ang explicit na department sa account (iPrint/Consol) — para kahit anong role,
+        // tama ang scope. Class manager/QA (department = Class) ay Class pa rin. (Andrew 2026-11-08)
+        $dept = strtolower(trim((string) ($this->department ?? '')));
+        // Dept manager (extra role) → sariling department lang
+        if ($this->isIprintManager()) return ['iprint'];
+        if ($this->isConsolManager()) return ['consol'];
+        if (in_array($dept, ['iprint', 'consol'], true)) {
+            return [$dept];
+        }
+        if ($this->isClassScoped()) {
+            return ['class'];
+        }
+        return null;
+    }
+
+    /**
+     * Extra roles — karagdagang role sa ibabaw ng `role` column (Andrew 2026-11-08).
+     * Halimbawa: sales_agent na += iPrint Manager → role=sales_agent, extra_roles=["iprint_manager"].
+     * Nananatili lahat ng features ng original role, dinadagdag lang ang bagong responsibilidad.
+     */
+    public function extraRoles(): array
+    {
+        $raw = $this->extra_roles ?? null;
+        if (is_array($raw)) return $raw;
+        $decoded = json_decode((string) $raw, true);
+        if (is_array($decoded)) return array_values(array_filter($decoded, 'is_string'));
+        // Backward-safe: comma-separated fallback
+        if (is_string($raw) && trim($raw) !== '') {
+            return array_values(array_filter(array_map('trim', explode(',', $raw))));
+        }
+        return [];
+    }
+
+    public function hasExtraRole(string $role): bool
+    {
+        return in_array($role, $this->extraRoles(), true);
+    }
+
+    /**
+     * Department manager (iPrint / Consol) — manager-level duties pero naka-scope sa dept niya.
+     * Hindi ito ginagawang full `manager` role: nananatili ang dating role/features.
+     */
+    public function isDeptManager(): bool
+    {
+        return $this->hasExtraRole('iprint_manager') || $this->hasExtraRole('consol_manager');
+    }
+
+    public function isIprintManager(): bool
+    {
+        return $this->hasExtraRole('iprint_manager');
+    }
+
+    /**
+     * (2026-12-05, Andrew) Puwedeng mag-APPROVE ng iPrint change requests
+     * (Reprocess Order at Add Product) — iPrint Manager lang, at naka-scope
+     * sa iPrint na benta. Nananatiling `manager` ang full `isManager()`;
+     * ito ay pandagdag na permission lang, walang binabago sa ibang role.
+     */
+    public function canApproveIprintChanges(): bool
+    {
+        if (!$this->isIprintManager()) {
+            return false;
+        }
+        // Kung admin/manager/COO na siya, hayaan na ang dating gate ang humawak.
+        return true;
+    }
+
+    /**
+     * Approver para sa change request ng isang sale: full manager/COO/CEO,
+     * O iPrint Manager na ang sale ay iPrint din. Ginagamit ng approve/reject.
+     */
+    public function canApproveChangesFor($sale): bool
+    {
+        if ($this->isManager() || $this->isCoo()) {
+            return true;
+        }
+        if (!$this->isIprintManager()) {
+            return false;
+        }
+        $saleDeptId = is_object($sale) ? ($sale->department_id ?? null) : null;
+        $saleDeptName = is_object($sale) ? strtolower(trim((string) ($sale->department_name ?? ''))) : '';
+        if ($saleDeptId !== null && (int) $saleDeptId === (int) $this->scopedDepartmentId()) {
+            return true;
+        }
+        return $saleDeptName !== '' && str_contains($saleDeptName, 'iprint');
+    }
+
+    public function isConsolManager(): bool
+    {
+        return $this->hasExtraRole('consol_manager');
+    }
+
+    /**
+     * Department ID na saklaw ng account (Andrew 2026-11-08).
+     *  - Class Production Manager / QA → 4
+     *  - users.department = iPrint / Consol → 1 / 2
+     *  - CEO / COO / admin / walang dept → null (walang restriction)
+     * Ginagamit ng server-side guards (list, status, bell, request-time).
+     */
+    public function scopedDepartmentId(): ?int
+    {
+        $keys = $this->productionDeptScope();
+        if (!$keys) return null;
+        $map = ['iprint' => 1, 'consol' => 2, 'cinco' => 3, 'class' => 4, 'mto' => 5, 'other' => 6];
+        return $map[$keys[0]] ?? null;
     }
 
     /**
@@ -233,9 +408,41 @@ class User extends Authenticatable implements MustVerifyEmail
      * Class-department-scoped roles: prod_manager + QA.
      * Both see ONLY the Class department (department_id = 4) sales.
      */
+    /**
+     * (2026-11-27, Andrew) Iisang basehan: kung sino ang pwedeng pumasok sa
+     * "My Sales Dashboard" (/sales/team). Lahat ng self-service na page ng agent
+     * (My Pending Payment, My Archived, Active Jobs) ay dapat kaparehong gate,
+     * para walang "Unauthorized access" sa mga user na nakaka-access ng dashboard.
+     */
+    public function canAccessAgentDashboard(): bool
+    {
+        if (!$this || !($this->id ?? null)) {
+            return false;
+        }
+
+        return $this->isSalesAgent()
+            || $this->isSalesRepresentative()
+            || $this->isAdmin()
+            || $this->isCoo()
+            || $this->isCpo()
+            || $this->isCmo()
+            || $this->isQa()
+            // Nagbebenta rin / may sariling sale — dapat may access kahit anong role.
+            || \App\Models\PrototypeSale::where('sales_agent_id', $this->id)->exists();
+    }
+
     public function isClassScoped(): bool
     {
-        return $this->role === 'prod_manager' || $this->role === 'qa';
+        if ($this->role === 'qa') {
+            return true;
+        }
+        if ($this->role !== 'prod_manager') {
+            return false;
+        }
+        // prod_manager na naka-assign sa iPrint/Consol ay HINDI Class-scoped — sariling dept
+        // ang scope niya (Andrew 2026-11-08). Walang dept o Class → Class pa rin (dating behavior).
+        $dept = strtolower(trim((string) ($this->department ?? '')));
+        return $dept === '' || $dept === 'class';
     }
 
     /**

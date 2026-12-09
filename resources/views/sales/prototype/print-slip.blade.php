@@ -6,10 +6,17 @@
     foreach ($services as $si => $item) {
         if (isset($item['sublimationForm'])) {
             $sf = $item['sublimationForm'];
+            // (2026-11-26) Garment items na dumaan sa Reprocess ay may sublimationForm
+            // na sizes lang ang laman (string pa minsan) at walang roster/specs.
+            // Dati ito ay nag-500 sa "foreach() argument must be of type array|object".
+            if (!is_array($sf)) { continue; }
+            foreach (['roster', 'sizes', 'parts'] as $__k) {
+                if (isset($sf[$__k]) && !is_array($sf[$__k])) { $sf[$__k] = []; }
+            }
             $sf['_itemIndex'] = $si;
             $sf['_itemName'] = $item['name'] ?? ('Product #' . (count($sublimationItems) + 1));
             $sublimationItems[] = $sf;
-            if (!empty($sf['roster'])) {
+            if (!empty($sf['roster']) && is_array($sf['roster'])) {
                 $hasRoster = true;
                 $allRosters = array_merge($allRosters, $sf['roster']);
             }
@@ -88,16 +95,31 @@
             elseif (!empty($mockups[0])) $mockupUrl = $mockups[0];
         }
 
-        // Roster: if sf['roster'] is empty but sizes has named entries, build roster from sizes
+        // Roster: if sf['roster'] is empty, rebuild it from sizes.
+        // (A) named entries — per-person roster (NAME / NUMBER / SIZE / QTY)
+        // (B) entries with a `columns` array — Excel import na walang NAME kundi
+        //     POSITION (hal. org positions). Dati, hindi ito nabuo kaya SIZE/QTY
+        //     lang ang lumalabas sa production slip (sale 678 bug, 2026-11-19).
         $roster = $sf['roster'] ?? [];
         if (empty($roster)) {
             $sizes = $sf['sizes'] ?? [];
             foreach ($sizes as $s) {
-                if (!empty($s['name'])) {
+                $hasCols = !empty($s['columns']) && is_array($s['columns']);
+                $posVal = '';
+                if ($hasCols) {
+                    foreach ($s['columns'] as $c) {
+                        if (is_array($c) && isset($c[0]) && strtoupper(trim((string) $c[0])) === 'POSITION') {
+                            $posVal = (string) ($c[1] ?? '');
+                            break;
+                        }
+                    }
+                }
+                if (!empty($s['name']) || $hasCols) {
                     $roster[] = [
-                        'name' => $s['name'] ?? '',
+                        'name' => $s['name'] ?? $posVal,
                         'size' => $s['size'] ?? '',
                         'number' => $s['qty'] ?? $s['quantity'] ?? 1,
+                        'columns' => $hasCols ? $s['columns'] : [],
                     ];
                 }
             }

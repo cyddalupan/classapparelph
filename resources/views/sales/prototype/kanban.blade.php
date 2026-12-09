@@ -2799,6 +2799,7 @@ function caCutCountsHtml(partRows, entries) {
 
 function renderProductionSlip(data) {
     var chk = data.checklist || {};
+    psSetSaleDept(chk.sale_id || 0, data.department_id);
     var saleId = chk.sale_id || 0;
     var items = chk.items || [];
     var slips = (data.slips && data.slips.length) ? data.slips : (data.slip ? [data.slip] : []);
@@ -3078,6 +3079,7 @@ function loadAdditionalProductionSlip(saleId) {
 }
 
 function renderAdditionalProductionSlip(saleId, data) {
+    psSetSaleDept(saleId, data.department_id);
     var html = '';
     
     // Header banner
@@ -3267,6 +3269,7 @@ function renderAdditionalProductionSlip(saleId, data) {
 function renderProductionSlipHtml(data, showProductLabel) {
     // Reuse the same rendering as renderProductionSlip but return HTML
     var chk = data.checklist || {};
+    psSetSaleDept(chk.sale_id || 0, data.department_id);
     var slip = data.slip || {};
     var saleId = chk.sale_id || 0;
     var items = chk.items || [];
@@ -3724,14 +3727,16 @@ function psProductCommentsHtml(saleId, itemId, map, legacyComments) {
         h += '<div class="ps-comment-input">';
         h += '<input type="text" id="ps-prod-input-' + key + '" placeholder="Comment note (e.g. ANDREA)..." onkeydown="if(event.key===\'Enter\')addProductComment(' + saleId + ',' + idArg + ')">';
         h += '<button onclick="addProductComment(' + saleId + ',' + idArg + ')">Send</button></div>';
-        h += '<div class="ps-count-row">';
-        h += '<span class="ps-count-label">Parts:</span>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + key + '">0</b></button>';
-        h += '<button type="button" class="ps-count-clear" onclick="resetCounts(\'' + key + '\')" title="Reset counts">↺</button>';
-        h += '</div>';
+        if (psCountsAllowed(saleId)) {
+            h += '<div class="ps-count-row">';
+            h += '<span class="ps-count-label">Parts:</span>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'FRT\')" title="Click to count Front">FRT <b id="ps-cnt-FRT-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'BCK\')" title="Click to count Back">BCK <b id="ps-cnt-BCK-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'LS\')" title="Click to count Left Sleeve">LS <b id="ps-cnt-LS-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-btn" onclick="bumpCount(\'' + key + '\',\'RS\')" title="Click to count Right Sleeve">RS <b id="ps-cnt-RS-' + key + '">0</b></button>';
+            h += '<button type="button" class="ps-count-clear" onclick="resetCounts(\'' + key + '\')" title="Reset counts">↺</button>';
+            h += '</div>';
+        }
     }
     return h;
 }
@@ -3946,6 +3951,18 @@ function addProductComment(saleId, itemId) {
 }
 
 window.psCounts = window.psCounts || {};
+// ---- Parts counting (FRT / BCK / LS / RS + reset) — CLASS full sublimation ONLY ----
+// Andrew 2026-11-08: iPrint & Consol slips must NOT show the counting row.
+// Department ids: iprint=1, consol=2, cinco=3, class=4, mto=5, other=6.
+window.psSaleDept = window.psSaleDept || {};
+function psSetSaleDept(saleId, dept) {
+    if (dept === undefined || dept === null || dept === '') return;
+    window.psSaleDept[saleId] = Number(dept);
+}
+function psCountsAllowed(saleId) {
+    return Number(window.psSaleDept[saleId] || 0) === 4;
+}
+
 function bumpCount(saleId, code) {
     if (!window.psCounts[saleId]) window.psCounts[saleId] = {FRT:0, BCK:0, LS:0, RS:0};
     window.psCounts[saleId][code] = (window.psCounts[saleId][code] || 0) + 1;

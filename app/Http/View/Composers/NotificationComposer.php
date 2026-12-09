@@ -79,6 +79,7 @@ class NotificationComposer
             'navCountPaymentVerify' => 0,
             'navCountPaymentReview' => 0,
             'navCountCloseout' => 0,
+            'navCountReplacement' => 0,
             'navCountRejected' => 0,
             'navCountAgentDelay' => 0,
             'navCountSetTime' => 0,
@@ -250,6 +251,13 @@ class NotificationComposer
         if ($user->isAdmin() || $user->isCoo()) {
             $counts['navCountCloseout'] = (int) DB::table('payment_review_requests')
                 ->where('status', 'accepted')->count();
+        }
+
+        // ♻️ Replacement Approvals — pending replacement requests (CEO lang ang nag-a-approve).
+        // (2026-12-08, Andrew) Read-only lang ang count; walang binago sa flow.
+        if ($user->isAdmin()) {
+            $counts['navCountReplacement'] = (int) DB::table('prototype_sales')
+                ->where('replacement_status', 'pending')->count();
         }
 
         // ♻️ Rejected & Cancelled — cancelled sales + rejected changes + rejected add-ons

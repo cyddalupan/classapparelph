@@ -487,9 +487,10 @@
             <!-- 6 Product Boxes -->
             <div class="row g-4" id="productBoxesContainer">
                 <!-- Box 1: Garment Printing -->
-                {{-- Garment Printing: enabled ONLY for Andrew's account (admin id 1) while still under test.
-                     Everyone else keeps the greyed-out "Soon" box (purely additive gate, no other behavior touched). --}}
-                @php $garmentBoxEnabled = auth()->check() && (int) auth()->id() === 1; @endphp
+                {{-- Garment Printing: OPEN for all users (Andrew, 2026-11-09).
+                     To grey it out again, change this back to:
+                     @php $garmentBoxEnabled = auth()->check() && (int) auth()->id() === 1; @endphp --}}
+                @php $garmentBoxEnabled = auth()->check(); @endphp
                 <div class="col-md-6 col-lg-4">
                     <div class="product-box card h-100 {{ $garmentBoxEnabled ? '' : 'disabled' }}" data-product-type="garment" data-department="iprint">
                         <div class="card-body text-center">
@@ -2329,6 +2330,9 @@ window.__updateOrderSummaryCore = function() {
     
     // Update Payment Summary
     updatePaymentSummary();
+
+    // (2026-12-04, Andrew) Kapag bumaba ang grand total, i-clamp ulit ang bayad.
+    if (window.capPaymentAmount) window.capPaymentAmount();
 };
 
 window.updatePaymentSummary = function() {
@@ -2390,6 +2394,51 @@ window.updatePaymentSummary = function() {
 
     // Refresh payment separation per department
     if (window.renderDeptPaySplit) window.renderDeptPaySplit();
+};
+
+// (2026-12-04, Andrew) Payment amount vs grand total cap.
+// Halimbawa: grand total 10,000 -> 10,020 ay bawal. Clamp lang, walang crash:
+// kung wala pang items (grand total 0), hindi ito mag-a-apply para hindi
+// mabara ang downpayment/PO flows na umaasa sa 0.
+window.paymentGrandTotalNow = function() {
+    var el = document.getElementById('paymentGrandTotal');
+    if (!el) return 0;
+    return parseFloat(String(el.textContent).replace(/[₱,\s]/g, '')) || 0;
+};
+
+window.capPaymentAmount = function(force) {
+    var amt = document.getElementById('payment_amount');
+    if (!amt) return;
+    var total = window.paymentGrandTotalNow();
+    if (total <= 0) return;                 // walang items pa: huwag makialam
+    amt.max = total.toFixed(2);
+    var raw = String(amt.value || '').trim();
+    if (raw === '') return;                 // habang nagta-type pa lang, huwag guluhin
+    var v = parseFloat(raw);
+    if (!isFinite(v)) return;
+    if (v > total + 0.001) {
+        amt.value = total.toFixed(2);
+        var hint = document.getElementById('paymentAmountHint');
+        if (hint) {
+            hint.innerHTML = '<span class="text-danger fw-semibold"><i class="fas fa-exclamation-triangle me-1"></i>'
+                + 'Hindi puwedeng lumampas sa grand total na ₱' + total.toFixed(2) + '. Na-adjust sa eksaktong total.</span>';
+            hint.dataset.overCap = '1';
+        }
+        var hiddenAmt = document.getElementById('deposit_paid_hidden');
+        if (hiddenAmt) hiddenAmt.value = amt.value;
+        if (window.autoSplitDeptDeposits) window.autoSplitDeptDeposits();
+    } else {
+        // Bumalik sa tamang halaga: ibalik ang normal na hint text.
+        var hint2 = document.getElementById('paymentAmountHint');
+        if (hint2 && hint2.dataset.overCap === '1') {
+            var fullEl = document.getElementById('pt_full');
+            var downEl = document.getElementById('pt_down');
+            if (fullEl && fullEl.checked) hint2.textContent = 'Full payment amount';
+            else if (downEl && downEl.checked) hint2.textContent = 'Suggested 50% down payment. You can change this amount.';
+            else hint2.textContent = '';
+            hint2.dataset.overCap = '0';
+        }
+    }
 };
 
 window.updatePaymentSuggestions = function(grandTotal) {
@@ -2630,9 +2679,26 @@ document.addEventListener('DOMContentLoaded', function() {
     var amtInput = document.getElementById('payment_amount');
     if (amtInput) {
         amtInput.addEventListener('input', function() {
+            // (2026-12-04, Andrew) HINDI puwedeng lumampas ang bayad sa grand total.
+            // Ito ay clamping lang sa HALAGA na ipapasa; walang binabago sa flow.
+            window.capPaymentAmount();
             var hiddenAmt = document.getElementById('deposit_paid_hidden');
             if (hiddenAmt) hiddenAmt.value = this.value || 0;
             if (window.autoSplitDeptDeposits) window.autoSplitDeptDeposits();
+            // (2026-12-04) Ibalik ang normal na hint kapag maayos na ang halaga
+            // (o habang nag-type pa lang pagkatapos nitong ma-clamp).
+            var hintEl = document.getElementById('paymentAmountHint');
+            if (hintEl && hintEl.dataset.overCap === '1') {
+                var rv = parseFloat(this.value);
+                if (!isFinite(rv) || rv <= window.paymentGrandTotalNow() + 0.001) {
+                    var fullEl = document.getElementById('pt_full');
+                    var downEl = document.getElementById('pt_down');
+                    if (fullEl && fullEl.checked) hintEl.textContent = 'Full payment amount';
+                    else if (downEl && downEl.checked) hintEl.textContent = 'Suggested 50% down payment. You can change this amount.';
+                    else hintEl.textContent = '';
+                    hintEl.dataset.overCap = '0';
+                }
+            }
         });
         amtInput.addEventListener('change', function() {
             if (window.autoSplitDeptDeposits) window.autoSplitDeptDeposits();
@@ -5998,14 +6064,24 @@ document.addEventListener('DOMContentLoaded', function() {
             if (!date) { subBadge.style.display = 'none'; return; }
             clearTimeout(dayLoadTimer);
             dayLoadTimer = setTimeout(function() {
+                // Dept-aware (Andrew 2026-11-08): iPrint/Consol = walang limit, kaya huwag nang
+                // magpakita ng Class capacity/closed badge para sa kanila.
+                var __deptMap = { garment: 'iprint', tarpaulin: 'consol', embroidery: 'cinco', cutting: 'class', sewing: 'class', design: 'iprint' };
+                var __dept = __deptMap[(typeof currentProductType !== 'undefined' ? currentProductType : '')] || 'class';
                 fetch('/sales/prototype/day-load', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': '{{ csrf_token() }}' },
-                    body: JSON.stringify({ date: date })
+                    body: JSON.stringify({ date: date, dept: __dept })
                 })
                 .then(function(r) { return r.json(); })
                 .then(function(d) {
                     if (d.error) { subBadge.style.display = 'none'; return; }
+                    if (d.apply_capacity === false) {
+                        subDateInput.dataset.closed = '0';
+                        subDateInput.dataset.closedReason = '';
+                        subBadge.style.display = 'none';
+                        return;
+                    }
                     if (d.closed) {
                         subDateInput.dataset.closed = '1';
                         subDateInput.dataset.closedReason = d.reason || '';

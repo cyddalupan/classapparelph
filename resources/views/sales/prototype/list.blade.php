@@ -82,6 +82,10 @@
     /* Production check mini-counts (GA/QA1/QA2) sa ilalim ng progress meter */
     .prod-check-mini { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; font-size: 9.5px; line-height: 1.2; }
     .prod-check-mini span { padding: 1px 4px; border-radius: 4px; background: #f1f5f9; color: #475569; white-space: nowrap; }
+    /* (2026-12-09, Andrew) Knitted CUFFS/COLLAR badge sa Progress column — read-only reminder. */
+    .knit-mini { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
+    .knit-mini .knit { font-size: 9.5px; font-weight: 700; letter-spacing: .02em; padding: 2px 6px; border-radius: 5px;
+        background: #ede9fe; color: #5b21b6; border: 1px solid #c4b5fd; white-space: nowrap; line-height: 1.3; }
     .prod-check-mini .pc-ga  { background: #e2e8f0; color: #334155; }
     .prod-check-mini .pc-qa1 { background: #cff4fc; color: #055160; }
     .prod-check-mini .pc-qa2 { background: #d1e7dd; color: #0a3622; }
@@ -633,7 +637,16 @@
             </div>
         </div>
         <div class="list-actions">
-            @if($canSetWhClass ?? false)
+            @php
+                // iPrint / Consol manager (Andrew 2026-11-08): hindi pa gamit ang mga button na ito —
+                // greyout muna (o itago) hangga't hindi pa napagdesisyunan kung saan gagamitin.
+                $__deptMgr = auth()->user() && auth()->user()->isDeptManager();
+                $__ipcMgr = in_array((int) ($scopedDeptId ?? 0), [1, 2], true)
+                    && auth()->user() && (auth()->user()->isManager() || $__deptMgr);
+                $__greyCls = $__ipcMgr ? 'ipc-disabled' : '';
+                $__greyTitle = $__ipcMgr ? 'Hindi pa available para sa iPrint/Consol manager — naka-hold muna.' : '';
+            @endphp
+            @if(($canSetWhClass ?? false) && !$__ipcMgr)
             <button type="button" class="btn" data-bs-toggle="modal" data-bs-target="#whClassScheduleModal"
                     style="background:#0f766e;color:#fff;"
                     title="Schedule kung kailan ipapadala ang parts from Warehouse papuntang Class">
@@ -645,17 +658,25 @@
                 @endif
             </button>
             @endif
-            @if(!$isAgent && auth()->user() && auth()->user()->isManager())
+            @if((!$isAgent || $__deptMgr) && auth()->user() && (auth()->user()->isManager() || $__deptMgr))
             <button class="btn" id="requestTimeAllBtn" onclick="requestTimeAll()" style="background:#0d6efd;color:#fff;" title="Enable the Set Time button for ALL sales due within 1 day (or overdue) in every agent's My Sales">
                 ⏰ Request Time (due ≤1d)
             </button>
             @endif
             <a href="{{ route('sales.prototype.kanban') }}" class="btn btn-kanban">📊 Kanban Board</a>
-            @if(auth()->user() && (auth()->user()->isManager() || auth()->user()->isCoo()))
-            <a href="{{ route('sales.prototype.pending-approvals') }}" class="btn" id="pendingApprovalsBtn" style="background:#be185d;color:#fff;" title="Class overload sales na naghihintay ng approval">
+            @if(auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isCoo()))
+            {{-- BULK ARCHIVE (Andrew 2026-11-19): CEO/COO lang. May criteria check muna —
+                 completed+DONE, fully paid, walang pending close-out review. Yung hindi
+                 qualified ay nilalaktawan at ipinapakita ang dahilan. --}}
+            <button class="btn" id="archiveCompletedBtn" onclick="archiveCompletedFlow()" style="background:#334155;color:#fff;" title="I-archive lahat ng completed order na bayad na — may preview bago mag-archive">
+                📦 Archive Completed
+            </button>
+            @endif
+            @if(auth()->user() && (auth()->user()->isManager() || auth()->user()->isCoo() || $__deptMgr))
+            <a href="{{ route('sales.prototype.pending-approvals') }}" class="btn" id="pendingApprovalsBtn" style="background:#be185d;color:#fff;" @class(['ipc-disabled' => $__ipcMgr]) @if($__ipcMgr) aria-disabled="true" tabindex="-1" onclick="return false;" @endif title="{{ $__ipcMgr ? $__greyTitle : 'Class overload sales na naghihintay ng approval' }}">
                 ⏳ Pending Approval @if(isset($pendingApprovals) && count($pendingApprovals) > 0)<span class="badge ms-1" style="background:#fff;color:#be185d;">{{ count($pendingApprovals) }}</span>@endif
             </a>
-            <a href="{{ route('sales.prototype.rejected-cancelled') }}" class="btn" id="rejectedCancelledBtn" style="background:#475569;color:#fff;" title="Cancelled sales + rejected change/add-on requests — review & restore">
+            <a href="{{ route('sales.prototype.rejected-cancelled') }}" class="btn" id="rejectedCancelledBtn" style="background:#475569;color:#fff;" @class(['ipc-disabled' => $__ipcMgr]) @if($__ipcMgr) aria-disabled="true" tabindex="-1" onclick="return false;" @endif title="{{ $__ipcMgr ? $__greyTitle : 'Cancelled sales + rejected change/add-on requests — review & restore' }}">
                 ♻️ Rejected &amp; Cancelled
             </a>
             @endif
@@ -665,29 +686,43 @@
             <a href="{{ route('sales.prototype.production-feedback.list') }}" class="btn" style="background:#d97706;color:#fff;">📋 Production Feedback @if(($openFeedbackCount ?? 0) > 0)<span class="badge ms-1" style="background:#fff;color:#d97706;">{{ $openFeedbackCount }}</span>@endif</a>
             @endif
             {{-- On Hold count badge (Andrew 2026-10-06): ilan ang naka-HOLD na project --}}
-            <a href="{{ request()->fullUrlWithQuery(['stage' => 'HOLD']) }}" class="btn" id="onHoldBtn" style="background:#64748b;color:#fff;" title="Mga project na naka-HOLD — i-click para i-filter ang listahan">
+            <a href="{{ $__ipcMgr ? '#' : request()->fullUrlWithQuery(['stage' => 'HOLD']) }}" class="btn" id="onHoldBtn" style="background:#64748b;color:#fff;" @class(['ipc-disabled' => $__ipcMgr]) @if($__ipcMgr) aria-disabled="true" tabindex="-1" onclick="return false;" @endif title="{{ $__ipcMgr ? $__greyTitle : 'Mga project na naka-HOLD — i-click para i-filter ang listahan' }}">
                 ⏸️ On Hold @if(($holdCount ?? 0) > 0)<span class="badge ms-1" style="background:#fff;color:#64748b;">{{ $holdCount ?? 0 }}</span>@endif
             </a>
             @if(!(auth()->user() && auth()->user()->isProdManager()))
-            <a href="{{ route('sales.prototype.pending-payment') }}" class="btn btn-new-order" style="background:linear-gradient(135deg,#b45309 0%,#f59e0b 100%);" title="Mga DISPATCH order na may pending payment — naka-group per agent. Ipa-attach ang payment at ipa-sagot ang notification.">💳 Pending Payment</a>
+            <a href="{{ $__ipcMgr ? '#' : route('sales.prototype.pending-payment') }}" class="btn btn-new-order" style="background:linear-gradient(135deg,#b45309 0%,#f59e0b 100%);" @class(['ipc-disabled' => $__ipcMgr]) @if($__ipcMgr) aria-disabled="true" tabindex="-1" onclick="return false;" @endif title="{{ $__ipcMgr ? $__greyTitle : 'Mga DISPATCH order na may pending payment — naka-group per agent. Ipa-attach ang payment at ipa-sagot ang notification.' }}">💳 Pending Payment</a>
             @endif
             @if(isset($totalPending) && $totalPending > 0)
                 <button class="btn btn-pending-hdr" id="pendingToggleBtn" onclick="showPendingModal()" style="position:relative;">
                     🔔 Add-ons <span class="pending-count-badge">{{ $totalPending }}</span>
                 </button>
             @endif
-            @if(isset($freebiePendingCount) && $freebiePendingCount > 0 && auth()->user() && (auth()->user()->isManager() || auth()->user()->isCoo()))
+            @if(isset($freebiePendingCount) && $freebiePendingCount > 0 && auth()->user() && (auth()->user()->isManager() || auth()->user()->isCoo() || $__deptMgr))
                 <button class="btn btn-pending-hdr" id="freebieToggleBtn" onclick="showFreebiePendingModal()" style="position:relative;background:#7c3aed;color:#fff;">
                     🎁 Freebies <span class="pending-count-badge" style="background:#7c3aed;">{{ $freebiePendingCount }}</span>
                 </button>
             @endif
-            @if(auth()->user() && (auth()->user()->isManager() || auth()->user()->isCoo()))
+            @if(auth()->user() && (auth()->user()->isManager() || auth()->user()->isCoo() || $__deptMgr))
                 <a href="{{ route('sales.prototype.freebie-list') }}" class="btn" style="background:#7c3aed;color:#fff;" title="Lahat ng freebie requests — review, filters, stats">
                     🎁 Freebie List
                 </a>
             @endif
         </div>
     </div>
+
+        <style>
+            /* iPrint/Consol manager: greyed-out muna ang mga Class-only na button (Andrew 2026-11-08) */
+            .ipc-disabled, .ipc-disabled:hover {
+                background: #e9ecef !important;
+                color: #adb5bd !important;
+                border: 1px solid #dee2e6 !important;
+                box-shadow: none !important;
+                pointer-events: none !important;
+                cursor: not-allowed !important;
+                opacity: .75 !important;
+                filter: grayscale(1);
+            }
+        </style>
 
         <!-- Filter Bar -->
     @php
@@ -703,13 +738,14 @@
         <input type="date" name="date_to" id="dateTo" value="{{ request('date_to') }}" title="Date to" onchange="this.form.submit()" style="min-width:140px;">
         <select name="stage" id="stageFilter" onchange="this.form.submit()" title="Filter by production stage">
             <option value="">All Stages</option>
-            @foreach(array_keys($prodStageMap) as $stageName)
+            @foreach($prodStageMap as $stageName => $__st)
                 <option value="{{ $stageName }}" @selected(request('stage') === $stageName)>{{ $stageName }}</option>
             @endforeach
         </select>
-        <select name="dept" id="deptFilter" onchange="this.form.submit()">
-            <option value="">All Departments</option>
+        <select name="dept" id="deptFilter" onchange="this.form.submit()" @if($scopedDeptId) disabled title="🔒 Department-scoped account — sariling department lang ang nakikita" @endif>
+            @if(!$scopedDeptId)<option value="">All Departments</option>@endif
             @foreach(['1'=>'iPrint','2'=>'Consol','3'=>'Cinco','4'=>'Class','5'=>'MTO','6'=>'Other'] as $dv=>$dl)
+                @continue($scopedDeptId && (int) $dv !== (int) $scopedDeptId)
                 <option value="{{ $dv }}" @selected((string) request('dept') === (string) $dv)>{{ $dl }}</option>
             @endforeach
         </select>
@@ -764,6 +800,16 @@
             <option value="none" @selected(request('days_left') === 'none')>— No Due Date</option>
         </select>
         <a href="/sales/prototype/list" class="btn btn-outline-secondary btn-sm" title="Reset all filters">↺ Reset</a>
+        {{-- (2026-11-28, Andrew) ADMIN-ONLY button: text list ng FOR FORMAT -> QA.
+             Read-only, hiwalay na page — walang ginagalaw sa filtering/features. --}}
+        @if(auth()->check() && auth()->user()->isAdmin())
+            <a href="{{ route('sales.prototype.in-production-list') }}" class="btn btn-sm" style="background:#0f766e;color:#fff;font-weight:600;" title="Text list ng lahat ng order na FOR FORMAT → QA (piraso + agent) — read-only">
+                🏭 In Production List
+            </a>
+            <a href="{{ route('production.queue-list') }}" class="btn btn-sm" style="background:#7c3aed;color:#fff;font-weight:600;" title="Production Queue — mockup, project name, at fabric ng mga order na FOR FORMAT → QA (read-only)">
+                🧵 Production Queue
+            </a>
+        @endif
         <span class="text-muted" style="font-size:13px;">{{ $sales->total() }} orders</span>
     </form>
 
@@ -902,16 +948,18 @@
                     @endphp
                     <tr data-photos="{{ $allPhotos ? 'complete' : 'missing' }}" data-date="{{ \Carbon\Carbon::parse($sale->created_at)->format('Y-m-d') }}" data-stage="{{ $sale->production_stage ?: ($statusToStage[$sale->kanban_status ?? 'new'] ?? 'HOLD') }}" data-prio="{{ $sale->priority ?? '' }}" data-time-req="{{ !empty($sale->needed_by) ? 'set' : (!empty($sale->time_requested_at) ? 'requested' : 'none') }}" data-needed-by="{{ !empty($sale->needed_by) ? \Carbon\Carbon::parse($sale->needed_by)->format('Y-m-d H:i:s') : '' }}" data-days-left="{{ $daysLeftBucket }}" data-due="{{ $dlDate ? \Carbon\Carbon::parse($dlDate)->startOfDay()->format('Y-m-d') : '' }}" data-agent="{{ $sale->sales_agent_name ?? '' }}" onclick="window.location.href='{{ route('sales.prototype.show', $sale->id) }}'" class="{{ trim((!empty($pendingCounts[$sale->id]) ? 'has-pending ' : '') . (($sale->production_stage ?? '') === 'SUBCON' ? 'subcon-row' : '')) }}">
                         <td style="max-width:130px;">
-                            <select class="form-select form-select-sm prio-select" data-sale-id="{{ $sale->id }}" data-current="{{ $sale->priority ?? '' }}" onclick="event.stopPropagation()" style="font-size:11px;min-width:80px;padding:1px 4px;margin-bottom:3px;{{ $sale->priority ? 'background:#fff3cd;color:#856404;font-weight:600;' : '' }}" title="Priority tag — nagamit na sa ibang order ang may (Taken)">
+                            <select class="form-select form-select-sm prio-select" data-sale-id="{{ $sale->id }}" data-current="{{ $sale->priority ?? '' }}" onclick="event.stopPropagation()" style="font-size:11px;min-width:80px;padding:1px 4px;margin-bottom:3px;{{ $sale->priority ? 'background:#fff3cd;color:#856404;font-weight:600;' : '' }}" title="Priority tag — per department ang Prio 1..15 (Taken = gamit na sa kaparehong department)">
                                 <option value="" {{ !$sale->priority ? 'selected' : '' }}>Prio —</option>
                                 @for($i = 1; $i <= ($priorityMax ?? 15); $i++)
                                 @php
                                     // Taken = ginagamit na ng ibang sales (unique prio per number).
                                     // Managers (admin/manager/prod_manager) + COO lang ang pwedeng mag-force
                                     // insert: ang taken numbers ay selectable + may confirm dialog (i-shift pababa).
-                                    $prioTaken = isset($usedPriorities[$i]) && $usedPriorities[$i] !== $sale->sales_number;
+                                    // PER-DEPARTMENT (Andrew 2026-11-08): sariling Prio 1..15 per dept
+                                    $__deptPrios = $usedPrioritiesByDept[(int) $sale->department_id] ?? [];
+                                    $prioTaken = isset($__deptPrios[$i]) && $__deptPrios[$i] !== $sale->sales_number;
                                 @endphp
-                                <option value="{{ $i }}" {{ $sale->priority === $i ? 'selected' : '' }} {{ ($prioTaken && !($canForcePriority ?? false)) ? 'disabled' : '' }} {{ $prioTaken ? 'data-taken="1" data-holder="' . e($usedPriorities[$i]) . '"' : '' }}>{{ $prioTaken ? 'Prio ' . $i . ' (Taken' . ($canForcePriority ?? false ? ' — click para i-force' : '') . ')' : 'Prio ' . $i }}</option>
+                                <option value="{{ $i }}" {{ $sale->priority === $i ? 'selected' : '' }} {{ ($prioTaken && !($canForcePriority ?? false)) ? 'disabled' : '' }} {{ $prioTaken ? 'data-taken="1" data-holder="' . e($__deptPrios[$i]) . '"' : '' }}>{{ $prioTaken ? 'Prio ' . $i . ' (Taken' . ($canForcePriority ?? false ? ' — click para i-force' : '') . ')' : 'Prio ' . $i }}</option>
                                 @endfor
                             </select>
                             @if($sale->is_delayed)
@@ -970,9 +1018,21 @@
                                 @if($bjStatusSale)
                                     <option value="{{ $currentStage }}" selected>BACKJOB</option>
                                 @else
-                                @foreach($prodStageMap as $stage => $st)
-                                    <option value="{{ $stage }}" data-status="{{ $st }}" {{ $currentStage === $stage ? 'selected' : '' }} @if($stage === 'SUBCON') disabled title="🔒 SUBCON — sa sales page button lang (Prod Manager / CEO / COO); hindi piliin dito" @elseif($st === 'completed' && $balanceDue > 0) disabled title="🔒 May pending balance (₱{{ number_format($balanceDue, 2) }}) — bayaran muna bago i-DONE" @elseif($stage === 'DISPATCH' && $bjDispatchLock && $currentStage !== 'DISPATCH') disabled title="🔒 May active backjob / open freebie slip — i-clear muna lahat bago i-DISPATCH" @elseif(in_array($st, ['design', 'production', 'quality_check', 'ready_for_delivery', 'delivered', 'completed']) && $hasFileShot && !$hasColorShot) disabled title="🔒 Kulang Approved Sample Color — kumpletuhin muna bago lumampas sa FOR SAMPLE / FOR APPROVAL" @endif>{{ $stage }}</option>
+                                @php
+                                    // iPrint (1) at Consol (2) = bagong stage list; Class at iba = lumang flow
+                                    $__isNewFlow = in_array((int) $sale->department_id, [1, 2], true);
+                                    $__order = $__isNewFlow ? $stageOrderNew : $stageOrderClass;
+                                    $__flat = array_flip($__order);
+                                    $__legacyNow = $currentStage !== '' && $currentStage !== 'SUBCON' && !isset($__flat[$currentStage]);
+                                @endphp
+                                @if($__legacyNow)
+                                    <option value="{{ $currentStage }}" data-status="{{ $prodStageMap[$currentStage] ?? 'production' }}" selected>{{ $currentStage }}</option>
+                                @endif
+                                @foreach($__order as $stage)
+                                    @php $st = $prodStageMap[$stage] ?? 'new'; @endphp
+                                    <option value="{{ $stage }}" data-status="{{ $st }}" {{ $currentStage === $stage ? 'selected' : '' }} @if($st === 'completed' && $balanceDue > 0) disabled title="🔒 May pending balance (₱{{ number_format($balanceDue, 2) }}) — bayaran muna bago i-DONE" @elseif($stage === 'DISPATCH' && $bjDispatchLock && $currentStage !== 'DISPATCH') disabled title="🔒 May active backjob / open freebie slip — i-clear muna lahat bago i-DISPATCH" @elseif(in_array($st, ['design', 'production', 'quality_check', 'ready_for_delivery', 'delivered', 'completed']) && $hasFileShot && !$hasColorShot) disabled title="🔒 Kulang Approved Sample Color — kumpletuhin muna bago lumampas sa SAMPLE PRINT MUNA / FOR APPROVAL" @endif>{{ $stage }}</option>
                                 @endforeach
+                                <option value="SUBCON" data-status="production" {{ $currentStage === 'SUBCON' ? 'selected' : '' }} disabled title="🔒 SUBCON — sa sales page button lang (Prod Manager / CEO / COO); hindi piliin dito">SUBCON</option>
                                 @endif
                             </select>
                             @if($currentStage === 'SUBCON')
@@ -1109,6 +1169,13 @@
                                 <span class="prod-complete-badge" title="Kompleto na ang GA at QA1 sa production slip"><i class="fas fa-check-circle"></i> Complete</span>
                             @endif
                             @endif
+                            @if(!empty($knittedBySale[$sale->id] ?? null))
+                            <div class="knit-mini" title="May KNITTED na bahagi ang project na ito">
+                                @foreach($knittedBySale[$sale->id] as $__knit)
+                                    <span class="knit">{{ $__knit }}</span>
+                                @endforeach
+                            </div>
+                            @endif
                             @if(isset($backjobBadges[$sale->id]))
                                 @if($backjobBadges[$sale->id] === 'pending')
                                     <button type="button" class="bj-ack-badge" data-id="{{ $sale->id }}" onclick="event.stopPropagation(); ackBackjob(this)" title="I-click kung dumating na ang backjob sa Class">⚠️ May backjob ito — dumating na ba?</button>
@@ -1143,7 +1210,7 @@
                             @else
                                 —
                             @endif
-                            @if(!$isAgent && auth()->user() && auth()->user()->isManager())
+                            @if((!$isAgent || $__deptMgr) && auth()->user() && (auth()->user()->isManager() || $__deptMgr))
                                 <div style="margin-top:4px;">
                                     @if(!empty($sale->needed_by))
                                         <span class="badge bg-success d-inline-flex flex-column align-items-start" style="line-height:1.25;" title="Sales agent set the needed time">
@@ -1407,6 +1474,87 @@ function requestTime(btn) {
         btn.disabled = false;
         btn.innerHTML = '<i class="fas fa-clock"></i> Request Time';
       });
+}
+
+// === BULK ARCHIVE COMPLETED (Andrew 2026-11-19) — CEO/COO only ===
+// Preview muna (GET) para makita ang qualified/skipped, tapos POST para ituloy.
+// Hindi ito nag-a-archive ng basta: ang server ang nag-a-validate ng criteria.
+function archiveCompletedFlow() {
+    var btn = document.getElementById('archiveCompletedBtn');
+    if (!btn) return;
+    var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+    var csrf = csrfMeta ? csrfMeta.getAttribute('content') : '{{ csrf_token() }}';
+    var orig = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking...';
+
+    fetch('{{ route('sales.prototype.archive-completed') }}?preview=1', {
+        headers: { 'Accept': 'application/json' }
+    })
+    .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+    .then(function (res) {
+        btn.disabled = false;
+        btn.innerHTML = orig;
+        if (!res.ok || !res.data.success) {
+            alert('⚠️ ' + (res.data.message || 'Hindi ma-check ang completed orders.'));
+            return;
+        }
+        var d = res.data;
+        if (d.eligible_count === 0) {
+            var msgZero = 'Walang order na qualified i-archive ngayon.\n\n';
+            msgZero += 'Nakita: ' + d.candidates + ' completed order(s)\n';
+            msgZero += 'Qualified: 0\n';
+            if (d.skipped_count) msgZero += 'Nilaktawan: ' + d.skipped_count + ' — ' + d.skipped[0].reason;
+            alert(msgZero);
+            return;
+        }
+
+        var msg = '📦 ARCHIVE COMPLETED\n\n';
+        msg += 'Qualified i-archive: ' + d.eligible_count + ' order(s)\n';
+        msg += 'Kabuuang halaga: ₱' + Number(d.eligible_amount).toLocaleString('en-PH', {minimumFractionDigits:2, maximumFractionDigits:2}) + '\n';
+        if (d.skipped_count) {
+            msg += '\nNilaktawan: ' + d.skipped_count + '\n';
+            d.skipped.slice(0, 5).forEach(function (s) {
+                msg += '  • ' + (s.sales_number || ('#' + s.id)) + ' — ' + s.reason + '\n';
+            });
+            if (d.skipped_count > 5) msg += '  ... at ' + (d.skipped_count - 5) + ' pa\n';
+        }
+        msg += '\nItuloy ang archive? (nababalik pa ito sa Archived page)';
+        if (!confirm(msg)) return;
+
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Archiving...';
+        fetch('{{ route('sales.prototype.archive-completed') }}', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrf
+            },
+            body: JSON.stringify({ confirm: 1 })
+        })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res2) {
+            if (res2.ok && res2.data.success) {
+                alert('✅ ' + res2.data.message);
+                location.reload();
+            } else {
+                btn.disabled = false;
+                btn.innerHTML = orig;
+                alert('⚠️ ' + (res2.data.message || 'Hindi natuloy ang archive.'));
+            }
+        })
+        .catch(function () {
+            btn.disabled = false;
+            btn.innerHTML = orig;
+            alert('❌ Network error. Please try again.');
+        });
+    })
+    .catch(function () {
+        btn.disabled = false;
+        btn.innerHTML = orig;
+        alert('❌ Network error. Please try again.');
+    });
 }
 
 function requestTimeAll() {

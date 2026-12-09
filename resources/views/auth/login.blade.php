@@ -579,8 +579,17 @@
 
             // Email validation helper
             function isValidEmail(email) {
-                const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-                return re.test(email);
+                // (2026-12-02, Andrew) Ang field na ito ay "Email or Username".
+                // Tinatanggap ang plain username (hal. "warehouse") — ang server
+                // (LoginRequest) ang bahalang mag-check ng credentials.
+                const value = (email || '').trim();
+                if (!value) return false;
+                if (value.includes('@')) {
+                    const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+                    return re.test(value);
+                }
+                // username: letra, numero, . _ -
+                return /^[A-Za-z0-9._-]{2,64}$/.test(value);
             }
 
             // Add shake animation

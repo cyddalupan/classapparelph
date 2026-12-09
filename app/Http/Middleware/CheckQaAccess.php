@@ -35,6 +35,21 @@ class CheckQaAccess
     /**
      * Route names a QA / Sales Agent MAY access (allowlist).
      */
+    /**
+     * (2026-12-02, Andrew) Ang BUONG mundo ng Warehouse TV account.
+     * Wala itong ibang page — slideshow lang.
+     */
+    protected array $slideshowOnlyRoutes = [
+        'production.queue-slideshow',
+        'production.queue-slideshow.data',
+        // (2026-12-03, Andrew) Warehouse TV — read-only Queue List page din.
+        // Walang download/video dito; sariling controller gate pa rin ang final.
+        'production.queue-list',
+        'dashboard',
+        'logout',
+        'profile.avatar.update',
+    ];
+
     protected array $allowedRoutes = [
         // Nav: Production → Kanban Board (Class only, scoped in controller)
         'sales.prototype.kanban',
@@ -212,6 +227,26 @@ class CheckQaAccess
         'sales.prototype.store',
         'sales.prototype.agent.payment',
         'sales.prototype.agent.payment.store',
+
+        // (2026-11-27, Andrew) Self-service pages na button sa "My Sales Dashboard":
+        // My Pending Payment (sariling account lang, read-only). QA got 403 dito kasi
+        // wala sa allowlist — nakikita ang button pero hindi mabuksan.
+        'sales.team.pending-payment',
+        'sales.team.active-jobs',
+        'sales.prototype.pending-payment',
+
+        // (2026-11-30, Andrew) Production Queue — TV slideshow + MP4 download.
+        // Middleware allowlist lang ito; ANG CONTROLLER pa rin ang final gate
+        // (admin + Mark Lorenz + Mary Ann lang). Read-only.
+        'production.queue-list',
+        'production.queue-slideshow',
+        'production.queue-slideshow.download',
+        'production.queue-slideshow.video',
+        'production.queue-slideshow.data',
+        // (2026-12-03, Andrew) Admin note sa TV slideshow (admin-only sa controller).
+        'production.queue-slideshow.note',
+        // (2026-12-02, Andrew) Warehouse TV account nav destinations.
+        'dashboard',
     ];
 
     /**
@@ -220,6 +255,18 @@ class CheckQaAccess
     public function handle(Request $request, Closure $next)
     {
         $user = $request->user();
+
+        // (2026-12-02, Andrew) Warehouse TV account = slideshow lang talaga.
+        // Sariling allowlist: kung gagamitin ang QA list, makakapasok siya sa
+        // kanban/manager list.
+        if ($user && method_exists($user, 'isQueueSlideshowOnly') && $user->isQueueSlideshowOnly()) {
+            $route = $request->route();
+            $name = $route ? $route->getName() : '';
+            if ($name !== null && in_array($name, $this->slideshowOnlyRoutes, true)) {
+                return $next($request);
+            }
+            abort(403, 'Unauthorized access.');
+        }
 
         if ($user && $user->isQa()) {
             $route = $request->route();

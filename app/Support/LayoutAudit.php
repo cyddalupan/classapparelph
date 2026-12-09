@@ -200,9 +200,22 @@ class LayoutAudit
             return $name ?: ('account #' . $value);
         }
         if ($field === 'sale_id') {
-            $no = \App\Models\Sale::whereKey($value)->value('sale_no');
+            // `sales` table has NO `sale_no` column → dati nag-crash ito (500) at
+            // hindi nag-render ang audit row. Gumamit ng totoong column kung meron.
+            $label = null;
+            try {
+                $cols = ['sale_no', 'sales_number', 'reference_no', 'order_no'];
+                foreach ($cols as $col) {
+                    if (\Illuminate\Support\Facades\Schema::hasColumn('sales', $col)) {
+                        $label = \App\Models\Sale::whereKey($value)->value($col);
+                        if ($label) break;
+                    }
+                }
+            } catch (\Throwable $e) {
+                $label = null;
+            }
 
-            return $no ? ('Sale #' . $no) : ('sale #' . $value);
+            return $label ? ('Sale #' . $label) : ('sale #' . $value);
         }
         if ($field === 'payout_id') {
             return 'Payout #' . $value;

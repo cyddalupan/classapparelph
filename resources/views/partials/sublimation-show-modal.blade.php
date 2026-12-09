@@ -568,6 +568,8 @@ window.openSubAddProductModal = function(saleData) {
     
     // Reset sizes
     document.querySelectorAll('.sub-size-qty').forEach(function(el) { el.value = '0'; });
+    // Clear ang Excel gate para sa bagong product (2026-11-22)
+    window.sub_lastExcelCheck = null;
     
     // Reset roster
     var rosterBody = document.getElementById('subRosterBody');
@@ -1283,14 +1285,69 @@ window.sub_autoBuildFromExcel = function(headers, rows) {
     var sizeCol = -1;
     var numCol = -1;
     
+    // ---- Header normalization (2026-11-22) ----
+    // Duplicate headers sa Excel (e.g. "POSITION | POSITION") ay binibigyan ng
+    // suffix (#2, #3) para hindi mag-collide ang key, pero PAREHO pa ring
+    // naka-display ang original text sa slip.
+    var _seenHdr = {};
+    headers = headers.map(function(h) {
+        var base = String(h == null ? '' : h).trim() || 'COL';
+        if (_seenHdr[base] === undefined) { _seenHdr[base] = 1; return base; }
+        _seenHdr[base] += 1;
+        return base + ' #' + _seenHdr[base];
+    });
+    window.sub_excelHeaders = headers;
+    window.sub_excelData = {headers: headers, rows: rows};
+
+    // Tinatanggap na pangalan ng header para sa NAME column
+    var NAME_HDRS = ['name','pangalan','person','player','employee','surname','lastname','last name','member','members','student','staff'];
+    // POSITION / papel columns (pwedeng maging name kung walang name column)
+    var POS_HDRS  = ['position','positions','pos','role','title','committee','designation'];
+    // HINDI dapat maging name
+    var BAD_HDRS  = ['qty','quantity','count','size','sizes','number','no','no.','#','jersey','price','amount','date','total','unit price','unitprice','remarks','note','notes','contact','phone','address'];
+    var SIZE_WORDS = ['XS','S','M','L','XL','2XL','3XL','4XL','5XL','6XL','7XL','8XL'];
+
+    function _hdrMatch(hl, list) { return list.indexOf(hl) >= 0; }
+    function _hdrIsBad(hl) {
+        if (_hdrMatch(hl, BAD_HDRS)) return true;
+        if (hl.indexOf('price') >= 0 || hl.indexOf('date') >= 0 || hl.indexOf('amount') >= 0) return true;
+        return false;
+    }
+    function sub_looksLikeSize(v) {
+        return SIZE_WORDS.indexOf(String(v).toUpperCase().replace(/\s+/g, '')) >= 0;
+    }
+
     headers.forEach(function(h, idx) {
         var hl = (h || '').toLowerCase().trim();
-        if (hl.indexOf('name') >= 0 || hl === 'person' || hl === 'player' || hl === 'employee') {
-            nameCols.push(idx);
-        } else if (hl === 'size' || hl === 'sizes') {
-            sizeCol = idx;
-        }
+        if (hl === 'size' || hl === 'sizes') { sizeCol = idx; return; }
+        if (_hdrIsBad(hl)) return;
+        if (_hdrMatch(hl, NAME_HDRS) || hl.indexOf('name') >= 0) { nameCols.push(idx); return; }
+        // POSITION: EXACT header match lang -- ang "TECHNICAL THEATRE COMMITTEE MEMBER"
+        // sa cell ay VALUE, hindi header, kaya hindi ito nakakaapekto.
+        if (_hdrMatch(hl, POS_HDRS)) nameCols.push(idx);
     });
+
+    // Walang name column? Hanapin ang unang TEXT column na may letra ang laman
+    // at hindi size/qty/number (e.g. header na "COL 1" pero puro pangalan).
+    if (nameCols.length === 0) {
+        headers.forEach(function(h, idx) {
+            if (idx === sizeCol || idx === numCol) return;
+            if (_hdrIsBad((h || '').toLowerCase().trim())) return;
+            for (var ri = 0; ri < Math.min(5, rows.length); ri++) {
+                var v = (rows[ri] && rows[ri][idx] != null) ? String(rows[ri][idx]).trim() : '';
+                if (v && /[A-Za-z]/.test(v) && !sub_looksLikeSize(v)) { nameCols.push(idx); return; }
+            }
+        });
+    }
+
+    // Unang name column ang gagamitin bilang display name; ang iba ay label lang.
+    var primaryNameCol = nameCols.length ? nameCols[0] : -1;
+    window.sub_primaryNameCol = primaryNameCol;
+    // Kung POSITION ang ginamit na name column (walang tunay na NAME header),
+    // ituring na LABEL ang lahat ng name columns -- babalaan ang user sa check.
+    var _pnl = primaryNameCol >= 0 ? (headers[primaryNameCol] || '').toLowerCase().trim() : '';
+    window.sub_nameLabelCol = primaryNameCol;
+    window.sub_nameIsPosition = ['position','positions','role','title','committee','designation'].indexOf(_pnl) >= 0;
     headers.forEach(function(h, idx) {
         var hl = (h || '').toLowerCase().trim();
         if ((hl === 'qty' || hl === 'quantity' || hl === 'count') && numCol < 0) {
@@ -1316,7 +1373,7 @@ window.sub_autoBuildFromExcel = function(headers, rows) {
     var displayCols = [];
     headers.forEach(function(h, idx) {
         var cssClass = '';
-        if (nameCols.indexOf(idx) >= 0) cssClass = 'roster-name';
+        if (idx === primaryNameCol) cssClass = 'roster-name';
         else if (idx === sizeCol) cssClass = 'roster-size';
         else if (idx === numCol) cssClass = 'roster-number';
         displayCols.push({header: _escHtml(h || ('(Col ' + (idx + 1) + ')')), colIdx: idx, cssClass: cssClass});
@@ -1359,6 +1416,9 @@ window.sub_autoBuildFromExcel = function(headers, rows) {
             var displayVal = rawVal;
             if (col.cssClass === 'roster-size') {
                 displayVal = _normalizeSize(displayVal);
+            } else if (col.colIdx === window.sub_nameLabelCol) {
+                // POSITION/label column (hindi pangalan) -- display as-is
+                displayVal = displayVal;
             } else if (col.cssClass === 'roster-number') {
                 var numParsed = parseFloat(displayVal);
                 if (!isNaN(numParsed) && String(numParsed) === displayVal) {
@@ -1416,9 +1476,39 @@ window.sub_uploadExcel = function(event) {
                     return;
                 }
                 
-                var headers = json[0].map(function(h) { return String(h).trim(); });
-                var rows = json.slice(1).filter(function(r) {
-                    return r.some(function(cell) { return String(cell).trim() !== ''; });
+                // Hanapin ang header row: ang unang row na may laman ng
+                // 'size'/'qty'/'name' (o may >= 2 non-empty cells). Ito ang
+                // nag-aalis ng blank/title row sa itaas ng Excel (2026-11-22).
+                var raw = json.map(function(r) {
+                    return (r || []).map(function(c) { return String(c == null ? '' : c).trim(); });
+                });
+                function _nonEmpty(r) {
+                    return r.filter(function(c) { return c !== ''; }).length;
+                }
+                function _isHeaderRow(r) {
+                    var joined = r.join(' ').toLowerCase();
+                    var hits = 0;
+                    ['size','qty','quantity','name','position','surname','number','count','pangalan'].forEach(function(k) {
+                        if (joined.indexOf(k) >= 0) hits++;
+                    });
+                    return hits >= 2;
+                }
+                var hdrIdx = 0;
+                for (var hi = 0; hi < Math.min(raw.length, 20); hi++) {
+                    if (_isHeaderRow(raw[hi])) { hdrIdx = hi; break; }
+                }
+                if (!_isHeaderRow(raw[hdrIdx])) {
+                    // Walang header keyword: gamitin ang unang row na may >= 2 cells
+                    for (var hj = 0; hj < Math.min(raw.length, 20); hj++) {
+                        if (_nonEmpty(raw[hj]) >= 2) { hdrIdx = hj; break; }
+                    }
+                }
+                var headers = raw[hdrIdx].slice();
+                var maxCols = 0;
+                raw.forEach(function(r) { if (r.length > maxCols) maxCols = r.length; });
+                while (headers.length < maxCols) headers.push('COL ' + (headers.length + 1));
+                var rows = raw.slice(hdrIdx + 1).filter(function(r) {
+                    return r.some(function(cell) { return cell !== ''; });
                 });
                 
                 if (rows.length < 1) {
@@ -1426,6 +1516,32 @@ window.sub_uploadExcel = function(event) {
                     return;
                 }
                 
+                // ---- PRE-SAVE SAFETY CHECK (2026-11-22) ----
+                // Bago mag-build: tiyakin na may makitang NAME column at
+                // SIZE column. Kung wala, huwag ituloy -- para hindi makagawa
+                // ng maling order na mahal ang halaga.
+                window.sub_lastExcelCheck = {ok: false, fileName: file.name, sheet: workbook.SheetNames[0]};
+                try {
+                    var _chk = sub_validateExcel(headers, rows);
+                    window.sub_lastExcelCheck = Object.assign(window.sub_lastExcelCheck, _chk);
+                    // (2026-11-26) Itabi ang headers/rows para kapag pinindot ang
+                    // "Add to Order" at bagsak ang check, may mailalabas na detalye
+                    // imbes na generic na alert.
+                    window.sub_lastExcelCheck.raw = {headers: headers, rows: rows};
+                    if (!_chk.ok) {
+                        // BLOCK: mali ang size/qty -> huwag buuin ang roster
+                        sub_showExcelCheckModal(_chk, file.name, headers, rows);
+                        return;
+                    }
+                    // (2026-11-26) Normal (OK) na upload: ipakita pa rin ang check
+                    // result bilang confirmation, para makita ng user kung ano ang
+                    // nabasa ng system (SIZE column, size breakdown, total QTY)
+                    // bago niya pindutin ang "Add to Order". Display-only ito --
+                    // hindi binabago ang roster o ang daloy ng pag-add.
+                    try { sub_showExcelCheckModal(_chk, file.name, headers, rows); } catch(_x) {}
+                    // OK: tuloy sa pagbuo. Kung may name warning, ipakita na lang sa roster count note.
+                } catch(_e) { /* kung mag-fail ang validator, ituloy pa rin at may manual mapping */ }
+
                 sub_autoBuildFromExcel(headers, rows);
                 
             } catch(err) {
@@ -1455,6 +1571,216 @@ window.sub_uploadExcel = function(event) {
     }
 };
 
+
+// ===== PRE-SAVE VALIDATION (2026-11-22) =====
+// Sinusuri ang Excel bago ito maging order. Layunin: huwag makabuo ng order
+// na mali ang extract (name/size/qty) — mahalaga ito dahil milyones ang halaga.
+window.sub_validateExcel = function(headers, rows) {
+    // ===== VALIDATION (2026-11-22, revised) =====
+    // FOCUS: SIZE at QUANTITY lang ang mahigpit. Ang NAME ay welcome kung meron,
+    // pero HINDI kailangan -- walang hard requirement sa "NAME/POSITION" header.
+    var SIZE_WORDS = ['XS','S','M','L','XL','2XL','3XL','4XL','5XL','6XL','7XL','8XL',
+                      'SMALL','MEDIUM','LARGE','XLARGE','XXL','XXXL','EXTRA SMALL','EXTRA LARGE',
+                      // (2026-11-26) Ang sublimation modal ay nagpi-print/NGANGALAN ng sizes as
+                      // XLARGE/2XLARGE/3XLARGE... , kaya TINATANGGAP na natin ang "-LARGE" form.
+                      // Dati, "2XLARGE" sa Excel ay binabagsak bilang "Maling SIZE".
+                      'XLARGE','2XLARGE','3XLARGE','4XLARGE','5XLARGE','6XLARGE','7XLARGE','8XLARGE'];
+    var SIZE_ALIAS = {'XXL':'2XL','XXXL':'3XL','XXXXL':'4XL','SMALL':'S','MEDIUM':'M','LARGE':'L',
+                      'XLARGE':'XL','EXTRA SMALL':'XS','XSMALL':'XS','EXTRA LARGE':'XL',
+                      // 2XLARGE -> 2XL etc.
+                      '2XLARGE':'2XL','3XLARGE':'3XL','4XLARGE':'4XL','5XLARGE':'5XL',
+                      '6XLARGE':'6XL','7XLARGE':'7XL','8XLARGE':'8XL'};
+    function norm(v) { return String(v == null ? '' : v).trim().toUpperCase().replace(/\s+/g, ' '); }
+    // (2026-11-26) "2X LARGE" / "XL LARGE" ay ituring na "2XLARGE" / "XLARGE".
+    function normSizeKey(v) { return norm(v).replace(/\s+/g, ''); }
+    function canonSize(v) { var x = normSizeKey(v).replace(/\.0$/, ''); return SIZE_ALIAS[x] || x; }
+    function isSize(v) { return SIZE_WORDS.indexOf(normSizeKey(v).replace(/\.0$/, '')) >= 0; }
+    function isNum(v) { var x = norm(v); return x !== '' && /^\d+(\.0+)?$/.test(x); }
+    function isBadHdr(h) {
+        var hl = norm(h).toLowerCase();
+        if (['qty','quantity','count','number','no','no.','#','jersey','price','amount','total','date','unit price','remarks','note','notes'].indexOf(hl) >= 0) return true;
+        if (hl.indexOf('price') >= 0 || hl.indexOf('date') >= 0) return true;
+        return false;
+    }
+
+    // ---------- SIZE COLUMN (mahigpit) ----------
+    var sizeCol = -1;
+    headers.forEach(function(h, i) { if (['SIZE','SIZES'].indexOf(norm(h)) >= 0) sizeCol = i; });
+    if (sizeCol < 0) {
+        for (var i = 0; i < headers.length; i++) {
+            var hit = 0, tot = 0;
+            rows.forEach(function(r) { if (r[i] !== '' && r[i] != null) { tot++; if (isSize(r[i])) hit++; } });
+            if (tot > 0 && hit / tot >= 0.8) { sizeCol = i; break; }
+        }
+    }
+
+    // ---------- QTY COLUMN (mahigpit) ----------
+    var qtyCol = -1;
+    headers.forEach(function(h, i) {
+        var hl = norm(h).toLowerCase();
+        if (['QTY','QUANTITY','COUNT','PCS','PIECES'].indexOf(hl) >= 0 && qtyCol < 0) qtyCol = i;
+    });
+    if (qtyCol < 0) {
+        for (var j = 0; j < headers.length; j++) {
+            if (j === sizeCol) continue;
+            var ok = 0, tot2 = 0;
+            rows.forEach(function(r) {
+                if (r[j] !== '' && r[j] != null) { tot2++; if (isNum(r[j])) ok++; }
+            });
+            if (tot2 > 0 && ok / tot2 >= 0.9) { qtyCol = j; break; }
+        }
+    }
+
+    // ---------- SIZE VALIDITY (mahigpit) ----------
+    var badSizeCells = [], unknownSizes = {}, sizeCounts = {};
+    if (sizeCol >= 0) {
+        rows.forEach(function(r, ri) {
+            var raw = r[sizeCol];
+            if (raw === '' || raw == null) { badSizeCells.push({row: ri + 1, val: '(blank)'}); return; }
+            if (!isSize(raw)) {
+                if (isNum(raw)) {
+                    // Numeric size ay tinatanggap (waist 28/30/32), pero dapat >= 1
+                    if (parseFloat(raw) <= 0) badSizeCells.push({row: ri + 1, val: String(raw)});
+                } else {
+                    badSizeCells.push({row: ri + 1, val: norm(raw)});
+                    unknownSizes[norm(raw)] = (unknownSizes[norm(raw)] || 0) + 1;
+                }
+            } else {
+                var c = canonSize(raw);
+                sizeCounts[c] = (sizeCounts[c] || 0) + 1;
+            }
+        });
+    }
+
+    // ---------- QTY VALIDITY (mahigpit) ----------
+    var badQtyCells = [], qtyTotal = 0, qtyZeroRows = 0;
+    if (qtyCol >= 0) {
+        rows.forEach(function(r, ri) {
+            var raw = r[qtyCol];
+            var hasAny = r.some(function(c) { return c !== '' && c != null; });
+            if (!hasAny) return;
+            if (raw === '' || raw == null) {
+                badQtyCells.push({row: ri + 1, val: '(blank)'});
+                return;
+            }
+            var n = parseFloat(String(raw).replace(/[^0-9.\-]/g, ''));
+            if (isNaN(n)) { badQtyCells.push({row: ri + 1, val: norm(raw)}); return; }
+            if (n <= 0) { qtyZeroRows++; badQtyCells.push({row: ri + 1, val: String(raw) + ' (zero/negative)'}); return; }
+            if (n !== Math.floor(n)) { badQtyCells.push({row: ri + 1, val: String(raw) + ' (hindi buong bilang)'}); return; }
+            qtyTotal += n;
+        });
+    }
+
+    // ---------- NAME: optional, info lang ----------
+    var nameCands = [];
+    headers.forEach(function(h, idx) {
+        if (idx === sizeCol || idx === qtyCol) return;
+        if (isBadHdr(h)) return;
+        var withLetter = 0, tot3 = 0;
+        rows.forEach(function(r) {
+            var v = r[idx];
+            if (v === '' || v == null) return;
+            tot3++;
+            var sv = String(v).trim();
+            if (/[A-Za-z]/.test(sv) && !isSize(sv)) withLetter++;
+        });
+        if (tot3 > 0 && withLetter / tot3 >= 0.6) nameCands.push(idx);
+    });
+    if (nameCands.length > 1) {
+        var sigs = nameCands.map(function(ci) { return rows.map(function(r) { return norm(r[ci]); }).join('|'); });
+        var keptC = [nameCands[0]], keptS = [sigs[0]];
+        for (var k = 1; k < nameCands.length; k++) {
+            if (keptS.indexOf(sigs[k]) < 0) { keptC.push(nameCands[k]); keptS.push(sigs[k]); }
+        }
+        nameCands = keptC;
+    }
+
+    // ---------- MGA ISSUE ----------
+    var issues = [];
+    if (sizeCol < 0) issues.push('Walang SIZE column — hindi matukoy ang sizes.');
+    if (qtyCol < 0)  issues.push('Walang QUANTITY column — hindi matukoy ang bilang ng pcs.');
+    if (badSizeCells.length) issues.push(badSizeCells.length + ' row na may mali/walang SIZE (row ' + badSizeCells.slice(0, 5).map(function(x){return x.row;}).join(', ') + (badSizeCells.length > 5 ? ' …' : '') + ').');
+    if (badQtyCells.length) issues.push(badQtyCells.length + ' row na may mali/walang QUANTITY (row ' + badQtyCells.slice(0, 5).map(function(x){return x.row;}).join(', ') + (badQtyCells.length > 5 ? ' …' : '') + ').');
+
+    var ukn = Object.keys(unknownSizes);
+    var ok = sizeCol >= 0 && qtyCol >= 0 && badSizeCells.length === 0 && badQtyCells.length === 0 && rows.length > 0;
+
+    return {
+        ok: ok,
+        rowCount: rows.length,
+        sizeCol: sizeCol, qtyCol: qtyCol,
+        nameCols: nameCands, qtyTotal: qtyTotal,
+        issues: issues,
+        unknownSizes: ukn,
+        badSizeCells: badSizeCells,
+        badQtyCells: badQtyCells,
+        duplicateNames: [],           // hinayaan na -- hindi na ito binoblock
+        nameIsPosition: false,        // wala nang literal na requirement sa NAME/POSITION
+        warnName: nameCands.length ? null : 'Walang name column na nakita — sizes at quantity lang ang masusunod. Okay lang ito.',
+        sizeSummary: sizeCounts,
+        headers: headers
+    };
+};
+
+window.sub_showExcelCheckModal = function(chk, fileName, headers, rows) {
+    var html = '';
+    if (!chk.ok) {
+        html += '<div class="alert alert-danger py-2 small mb-2"><b><i class="fas fa-triangle-exclamation me-1"></i> HINDI MAITULOY</b> — mali ang SIZE o QUANTITY sa file. Ayusin muna bago mag-add sa order.</div>';
+    } else {
+        html += '<div class="alert alert-success py-2 small mb-2"><b><i class="fas fa-circle-check me-1"></i> OK</b> — tama ang SIZE at QUANTITY.</div>';
+    }
+    html += '<div class="small mb-2"><b>File:</b> ' + _escHtml(fileName || '') + '<br><b>Rows:</b> ' + chk.rowCount + (chk.qtyTotal ? ' &nbsp; <b>Total QTY:</b> ' + chk.qtyTotal : '') + '</div>';
+
+    html += '<div class="small mb-2"><b>Nakita:</b> SIZE=' + (chk.sizeCol >= 0 ? _escHtml(chk.headers[chk.sizeCol]) : '<span class="text-danger">wala</span>')
+          + ' | QUANTITY=' + (chk.qtyCol >= 0 ? _escHtml(chk.headers[chk.qtyCol]) : '<span class="text-danger">wala</span>')
+          + ' | NAME=' + (chk.nameCols.length ? _escHtml(chk.headers[chk.nameCols[0]]) + (chk.nameCols.length > 1 ? ' (+' + (chk.nameCols.length - 1) + ')' : '') : '<span class="text-muted">wala (ok lang)</span>') + '</div>';
+
+    if (chk.sizeSummary && Object.keys(chk.sizeSummary).length) {
+        var parts = [];
+        Object.keys(chk.sizeSummary).forEach(function(k) { parts.push(k + '×' + chk.sizeSummary[k]); });
+        html += '<div class="small mb-2"><b>Size breakdown:</b> ' + _escHtml(parts.join(', ')) + '</div>';
+    }
+
+    if (chk.issues.length) {
+        html += '<ul class="small mb-2 text-danger">';
+        chk.issues.forEach(function(x) { html += '<li>' + _escHtml(x) + '</li>'; });
+        html += '</ul>';
+    }
+
+    if (chk.badSizeCells && chk.badSizeCells.length) {
+        html += '<div class="small mb-1"><b>Maling SIZE:</b> ';
+        html += _escHtml(chk.badSizeCells.slice(0, 12).map(function(x) { return 'row ' + x.row + ': ' + x.val; }).join(' | '));
+        html += (chk.badSizeCells.length > 12 ? ' …' : '') + '</div>';
+    }
+    if (chk.badQtyCells && chk.badQtyCells.length) {
+        html += '<div class="small mb-1"><b>Maling QUANTITY:</b> ';
+        html += _escHtml(chk.badQtyCells.slice(0, 12).map(function(x) { return 'row ' + x.row + ': ' + x.val; }).join(' | '));
+        html += (chk.badQtyCells.length > 12 ? ' …' : '') + '</div>';
+    }
+    if (chk.warnName) {
+        html += '<div class="small text-muted mt-1">' + _escHtml(chk.warnName) + '</div>';
+    }
+    if (chk.ok) {
+        html += '<div class="small text-muted mt-1">Pwede nang i-Add to Order.</div>';
+    }
+
+    var box = document.getElementById('subExcelCheckBody');
+    if (!box) {
+        var md = document.createElement('div');
+        md.innerHTML = '<div class="modal fade" id="subExcelCheckModal" tabindex="-1"><div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">'
+            + '<div class="modal-header py-2"><h6 class="modal-title">Excel Check — Size at Quantity</h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>'
+            + '<div class="modal-body" id="subExcelCheckBody"></div>'
+            + '<div class="modal-footer py-2"><button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Isara</button></div>'
+            + '</div></div></div>';
+        document.body.appendChild(md.firstChild);
+        box = document.getElementById('subExcelCheckBody');
+    }
+    box.innerHTML = html;
+    var el = document.getElementById('subExcelCheckModal');
+    bootstrap.Modal.getOrCreateInstance(el).show();
+    if (window.sub_lastExcelCheck) { window.sub_lastExcelCheck.raw = {headers: headers, rows: rows}; }
+};
+
 window.sub_applyMapping = function() {
     var rows = window.sub_excelData;
     var headers = window.sub_excelHeaders;
@@ -1480,6 +1806,17 @@ function restoreAddBtnUI(btn, isReprocess) {
 }
 
 window.sub_addItemToOrder = function() {
+    // ---- GATE: SIZE + QUANTITY ONLY (2026-11-22) ----
+    // Kung nag-upload ng Excel at MALI ang size o quantity, huwag payagan ang
+    // Add to Order. Walang requirement sa NAME/POSITION -- welcome lang kung meron.
+    if (window.sub_lastExcelCheck && window.sub_lastExcelCheck.ok === false) {
+        if (window.sub_lastExcelCheck.raw) {
+            sub_showExcelCheckModal(window.sub_lastExcelCheck, window.sub_lastExcelCheck.fileName, window.sub_lastExcelCheck.raw.headers, window.sub_lastExcelCheck.raw.rows);
+        } else {
+            alert('May na-upload na Excel na hindi pumasa sa check. Ayusin ang file o i-clear ang roster bago mag-add.');
+        }
+        return;
+    }
     var projectName = document.getElementById('sub_projectName').value.trim();
     var designer = document.getElementById('sub_designer').value.trim();
     var dateNeeded = document.getElementById('sub_dateNeeded').value;

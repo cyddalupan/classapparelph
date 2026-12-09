@@ -2036,6 +2036,34 @@ window.garment_cartMissing = function() {
     return missing;
 };
 
+// ===== Bind ng "Add to Cart" button =====
+// BUG FIX (Andrew 2026-11-12): sa Create Sale page lang naka-bind ang click handler
+// (create.blade.php: garmentAddBtn.addEventListener). Sa Sale Details page (Add Product /
+// Reprocess) WALANG nagbi-bind — kaya kumpleto ang form, enabled ang button, pero
+// walang nangyayari pag pinindot. I-bind dito para gumana sa lahat ng page, at
+// idempotent (isang listener lang kahit ma-include nang maraming beses).
+(function() {
+    function bindGarmentAddBtn() {
+        var btn = document.getElementById('garment_addItemBtn');
+        if (!btn || btn.dataset.garmentBound === '1') return;
+        if (typeof window.garment_addItemToCart !== 'function') return;
+        btn.dataset.garmentBound = '1';
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            window.garment_addItemToCart();
+        });
+    }
+    bindGarmentAddBtn();
+    document.addEventListener('DOMContentLoaded', bindGarmentAddBtn);
+    document.addEventListener('click', function (e) {
+        // late bind kapag dynamic na na-inject ang modal
+        if (!e.target) return;
+        if (e.target.closest && e.target.closest('#garment_addItemBtn')) return;
+        bindGarmentAddBtn();
+    }, true);
+    window.garment_bindAddButton = bindGarmentAddBtn;
+})();
+
 window.garment_refreshCartGate = function() {
     var btn = document.getElementById('garment_addItemBtn');
     var hint = document.getElementById('garment_cartGateHint');
@@ -2048,7 +2076,8 @@ window.garment_refreshCartGate = function() {
     if (hint) {
         hint.style.display = blocked ? '' : 'none';
         hint.innerHTML = blocked
-            ? '<i class="fas fa-lock me-1"></i>Kulang pa: ' + missing.map(function(m) { return _escHtml(m); }).join(', ')
+            ? '<div class="fw-bold mb-1"><i class="fas fa-lock me-1"></i>Kulang pa bago ma-add sa cart (' + missing.length + '):</div>'
+              + '<ul class="mb-0 ps-3">' + missing.map(function(m) { return '<li>' + _escHtml(m) + '</li>'; }).join('') + '</ul>'
             : '';
     }
 };

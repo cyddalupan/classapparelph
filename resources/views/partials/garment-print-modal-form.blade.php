@@ -396,10 +396,12 @@
                                                 💰 Special Price
                                             </button>
                                             
+                                            <!-- Gate hint TAAAS ng button (Andrew 2026-11-12): dati nasa ilalim,
+                                                 kaya hindi napapansin kung bakit naka-disable ang Add to Cart. -->
+                                            <div id="garment_cartGateHint" class="alert alert-warning py-2 px-3 small mb-2" style="display:none;"></div>
                                             <button type="button" class="btn btn-primary w-100 mt-2" id="garment_addItemBtn">
                                                 <i class="fas fa-cart-plus me-2"></i> Add to Cart
                                             </button>
-                                            <div id="garment_cartGateHint" class="small text-danger mt-1" style="display:none;"></div>
                                             <button type="button" class="btn btn-outline-info w-100 mt-2" id="garment_printOrderSlip" onclick="window.garment_printOrderSlip()">
                                                 <i class="fas fa-print me-2"></i> Print Order Slip
                                             </button>

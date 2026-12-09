@@ -177,6 +177,7 @@
                         <th class="text-end">Balance</th>
                         <th class="text-end">Days Unpaid</th>
                         <th>State</th>
+                        @if($canNotifyAgent ?? false)<th class="text-center" title="Notify the sales agent to collect payment">🔔</th>@endif
                     </tr>
                 </thead>
                 <tbody>
@@ -206,10 +207,32 @@
                             </td>
                             <td class="text-end board-money">{{ $r['days_unpaid'] === null ? '—' : $r['days_unpaid'] . 'd' }}</td>
                             <td><span class="board-state {{ $r['state'] }}">{{ $r['state'] }}</span></td>
+                            @if($canNotifyAgent ?? false)
+                            <td class="text-center" style="white-space:nowrap;">
+                                @if(($r['balance'] ?? 0) > 0 && !$r['archived'])
+                                    @php
+                                        $payNotif = $lastNotifs[$r['id']]['payment_reminder'] ?? null;
+                                        $payLastAt = $payNotif['last_at'] ?? null;
+                                        $payCount = $payNotif['reminder_count'] ?? 0;
+                                        $payCooldown = $payLastAt && $payLastAt->diffInHours(now()) < 24;
+                                        $payMinAgo = $payLastAt ? (int) $payLastAt->diffInMinutes(now()) : 0;
+                                        $payAgoText = $payMinAgo < 60 ? $payMinAgo . 'm ago' : round($payMinAgo / 60) . 'h ago';
+                                    @endphp
+                                    @if($payCooldown)
+                                        <span class="badge bg-secondary" title="Last notified {{ $payLastAt->diffForHumans() }}">🔔 {{ $payAgoText }}</span>
+                                        <button type="button" class="btn btn-sm btn-danger notify-btn" style="width:26px;height:26px;padding:0;font-size:14px;line-height:1;border-radius:5px;margin-left:4px;display:inline-flex;align-items:center;justify-content:center;" data-sale-id="{{ $r['id'] }}" data-sale-number="{{ $r['sales_number'] }}" data-type="payment_reminder" data-urgent="1" title="🚨 URGENT: Notify agent now (bypasses 24h cooldown)" onclick="event.stopPropagation();notifyAgent(this)">🚨</button>
+                                    @else
+                                        <button type="button" class="btn btn-sm btn-outline-danger notify-btn" data-sale-id="{{ $r['id'] }}" data-sale-number="{{ $r['sales_number'] }}" data-type="payment_reminder" title="Notify agent to collect payment{{ $payCount > 1 ? ' (reminder #'.$payCount.')' : '' }}" onclick="event.stopPropagation();notifyAgent(this)">🔔{{ $payCount > 1 ? '×'.$payCount : '' }}</button>
+                                    @endif
+                                @else
+                                    <span class="text-muted">—</span>
+                                @endif
+                            </td>
+                            @endif
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="{{ $showPaid ? 11 : 10 }}" class="text-center text-muted py-5">
+                            <td colspan="{{ ($showPaid ? 11 : 10) + (($canNotifyAgent ?? false) ? 1 : 0) }}" class="text-center text-muted py-5">
                                 <i class="fas fa-inbox fa-2x mb-2 d-block"></i>
                                 Walang sale na tumutugma sa filter.
                             </td>
@@ -225,6 +248,7 @@
                         <td class="text-end board-money" style="color:#dc2626;">₱{{ number_format($totals['receivable'], 2) }}</td>
                         <td></td>
                         <td></td>
+                        @if($canNotifyAgent ?? false)<td></td>@endif
                     </tr>
                 </tfoot>
                 @endif
@@ -232,4 +256,74 @@
         </div>
     </div>
 </div>
+@if($canNotifyAgent ?? false)
+@push('scripts')
+<script>
+// Andrew 2026-11-13: payment reminder bell sa Sales Overview (Board).
+// Self-contained — hiwalay na namespace para walang collision sa ibang page script.
+(function () {
+    function boardToast(msg, isErr) {
+        var old = document.getElementById('boardNotifyToast');
+        if (old) old.remove();
+        var t = document.createElement('div');
+        t.id = 'boardNotifyToast';
+        t.textContent = msg;
+        t.style.cssText = 'position:fixed;bottom:24px;right:24px;z-index:99999;background:' + (isErr ? '#dc3545' : '#198754') + ';color:#fff;padding:12px 20px;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,0.2);font-size:14px;font-weight:600;max-width:360px;';
+        document.body.appendChild(t);
+        setTimeout(function () { t.style.opacity = '0'; setTimeout(function () { t.remove(); }, 300); }, 2500);
+    }
+
+    window.notifyAgent = function (btn) {
+        var saleId = btn.getAttribute('data-sale-id');
+        var saleNumber = btn.getAttribute('data-sale-number');
+        var type = btn.getAttribute('data-type') || 'payment_reminder';
+        var urgent = btn.getAttribute('data-urgent') === '1';
+
+        var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+        if (!csrfMeta) { boardToast('❌ CSRF token missing. Refresh the page.', true); return; }
+
+        btn.disabled = true;
+        btn.innerHTML = '⏳';
+
+        fetch('{{ route('sales.prototype.notify-agent', ':ID') }}'.replace(':ID', saleId), {
+            method: 'POST',
+            headers: {
+                'X-CSRF-TOKEN': csrfMeta.getAttribute('content'),
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            },
+            body: JSON.stringify({ type: type, urgent: urgent })
+        })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+            if (data.success) {
+                boardToast('✅ ' + data.message);
+                var wrap = btn.parentNode;
+                if (wrap) {
+                    wrap.innerHTML = '<span class="badge bg-secondary" title="Last notified just now">🔔 just now</span>' +
+                        '<button type="button" class="btn btn-sm btn-danger notify-btn" style="width:26px;height:26px;padding:0;font-size:14px;line-height:1;border-radius:5px;margin-left:4px;display:inline-flex;align-items:center;justify-content:center;" data-sale-id="' + saleId + '" data-sale-number="' + saleNumber + '" data-type="' + type + '" data-urgent="1" title="🚨 URGENT: Notify agent now (bypasses 24h cooldown)" onclick="event.stopPropagation();notifyAgent(this)">🚨</button>';
+                } else {
+                    btn.disabled = false;
+                    btn.innerHTML = urgent ? '🚨' : '🔔';
+                }
+            } else if (data.cooldown) {
+                boardToast('⏳ ' + data.message, true);
+                btn.disabled = false;
+                btn.innerHTML = urgent ? '🚨' : '🔔';
+            } else {
+                boardToast('⚠️ ' + (data.message || 'Failed to notify agent.'), true);
+                btn.disabled = false;
+                btn.innerHTML = urgent ? '🚨' : '🔔';
+            }
+        })
+        .catch(function () {
+            boardToast('❌ Network error. Please try again.', true);
+            btn.disabled = false;
+            btn.innerHTML = urgent ? '🚨' : '🔔';
+        });
+    };
+})();
+</script>
+@endpush
+@endif
 @endsection

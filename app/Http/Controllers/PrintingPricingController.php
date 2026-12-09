@@ -16,10 +16,11 @@ class PrintingPricingController extends Controller
     /**
      * Price tier for printing rules.
      *
-     * Uses the per-user override `users.price_tier` ('agent' or 'sales') first,
-     * then falls back to the sales_agent role for backward compatibility.
-     * Admins/COO/CPO/CMO can therefore sell using agent pricing without
-     * giving up their admin role.
+     * `users.price_tier` is AUTHORITATIVE (Cyd, 2026-11-08):
+     *   'sales' -> sales_team price (internal Sales Agents / marketing / sales team)
+     *   'agent' -> agent price      (external agents / resellers)
+     * The sales_agent ROLE is only a fallback when the column is empty, because
+     * internal "Sales Agent" staff carry that same role but must pay sales price.
      */
     private function resolvePriceTier($user = null): string
     {
@@ -27,8 +28,12 @@ class PrintingPricingController extends Controller
         if (!$user) {
             return 'sales_team';
         }
-        if (method_exists($user, 'usesAgentPricing') && $user->usesAgentPricing()) {
+        $tier = $user->price_tier ?? null;
+        if ($tier === 'agent') {
             return 'agent';
+        }
+        if ($tier === 'sales') {
+            return 'sales_team';
         }
         return $user->role === 'sales_agent' ? 'agent' : 'sales_team';
     }

@@ -491,21 +491,9 @@
 
     {{-- ── Stats row ── --}}
     @php
-        $stageCounts = [];
-        $stagePcs = [];
-        foreach ($sales->items() as $s) {
-            $sl = $s->production_stage ?: ($statusToStage[$s->kanban_status ?? 'new'] ?? 'HOLD');
-            $stageCounts[$sl] = ($stageCounts[$sl] ?? 0) + 1;
-            // Bilang ng pcs (total quantity) per stage (Andrew 2026-09-18)
-            $svcItems = is_string($s->services) ? json_decode($s->services, true) : ($s->services ?? []);
-            $pcs = 0;
-            foreach ((array) $svcItems as $svc) {
-                if (is_array($svc)) $pcs += (int) ($svc['quantity'] ?? 1);
-            }
-            $stagePcs[$sl] = ($stagePcs[$sl] ?? 0) + $pcs;
-        }
-        $delayedCount = collect($sales->items())->where('is_delayed', 1)->count();
-        $prioCount = collect($sales->items())->whereNotNull('priority')->count();
+        // === Stats — galing na sa CONTROLLER (buong dataset, hindi lang page 1) ===
+        // Dati: dito kinakalkula sa $sales->items() kaya page 1 lang (50 rows) at
+        // nagmimismatch sa filtered view. (Andrew 2026-11-19)
         $stageColors = [
             'FOR SAMPLE'   => ['#fd7e14', '🎯'],
             'FOR APPROVAL' => ['#e8590c', '📝'],
@@ -513,6 +501,17 @@
             'PRINTING'     => ['#0d6efd', '🖨️'],
             'PRESSING'     => ['#198754', '🧵'],
             'CUTTING'      => ['#e8590c', '✂️'],
+            // Bagong iPrint/Consol stages (Andrew 2026-11-08) — para may kulay ang badge
+            'STOCK PREPARATION' => ['#0891b2', '📦'],
+            'STOCK LACKING'     => ['#dc3545', '⚠️'],
+            'SAMPLE PRINT MUNA' => ['#ea580c', '🧪'],
+            'HOLD'              => ['#64748b', '⏸️'],
+            'QA'                => ['#0d9488', '🔎'],
+            'DISPATCH'          => ['#7c3aed', '🚚'],
+            'UNPAID'            => ['#b45309', '💳'],
+            'DONE'              => ['#198754', '✅'],
+            'SEWING'            => ['#198754', '🧵'],
+            'SUBCON'            => ['#6c757d', '🏭'],
         ];
     @endphp
     <div class="row g-3 mb-3">
@@ -569,7 +568,7 @@
                 <select name="stage" class="form-select">
                     <option value="">All Stages</option>
                     @foreach(array_keys($prodStageMap) as $stageName)
-                        @if(in_array($stageName, ['FOR SAMPLE','FOR APPROVAL','FOR FORMAT','PRINTING','PRESSING','CUTTING']))
+                        @if(in_array($stageName, ['FOR SAMPLE','FOR APPROVAL','FOR FORMAT','PRINTING','PRESSING','CUTTING','SAMPLE PRINT MUNA','STOCK PREPARATION','STOCK LACKING','HOLD','QA','DISPATCH','UNPAID','DONE','SEWING','SUBCON']))
                         <option value="{{ $stageName }}" {{ $stage === $stageName ? 'selected' : '' }}>{{ $stageName }}</option>
                         @endif
                     @endforeach

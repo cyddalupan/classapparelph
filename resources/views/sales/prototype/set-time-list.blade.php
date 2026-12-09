@@ -329,9 +329,10 @@
                                         <option value="" {{ !$prio ? 'selected' : '' }}>Prio —</option>
                                         @for($i = 1; $i <= ($priorityMax ?? 15); $i++)
                                             @php
-                                                $prioTaken = isset($usedPriorities[$i]) && $usedPriorities[$i] !== $sale->sales_number;
+                                                $__deptPrios = $usedPrioritiesByDept[(int) $sale->department_id] ?? [];
+                                                $prioTaken = isset($__deptPrios[$i]) && $__deptPrios[$i] !== $sale->sales_number;
                                             @endphp
-                                            <option value="{{ $i }}" {{ (int) $prio === $i ? 'selected' : '' }} {{ ($prioTaken && !($canForcePriority ?? false)) ? 'disabled' : '' }} {{ $prioTaken ? 'data-taken="1" data-holder="' . e($usedPriorities[$i]) . '"' : '' }}>{{ $prioTaken ? 'Prio ' . $i . ' (Taken' . (($canForcePriority ?? false) ? ' — click para i-force' : '') . ')' : 'Prio ' . $i }}</option>
+                                            <option value="{{ $i }}" {{ (int) $prio === $i ? 'selected' : '' }} {{ ($prioTaken && !($canForcePriority ?? false)) ? 'disabled' : '' }} {{ $prioTaken ? 'data-taken="1" data-holder="' . e($__deptPrios[$i]) . '"' : '' }}>{{ $prioTaken ? 'Prio ' . $i . ' (Taken' . (($canForcePriority ?? false) ? ' — click para i-force' : '') . ')' : 'Prio ' . $i }}</option>
                                         @endfor
                                     </select>
                                     <div class="stl-prio-stamp" style="font-size:10px;color:#6c757d;margin-top:2px;{{ empty($sale->priority_set_at) ? 'display:none;' : '' }}">{{ $sale->priority_set_at ? '🕒 ' . \Carbon\Carbon::parse($sale->priority_set_at)->format('M j, g:i A') : '' }}</div>

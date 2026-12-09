@@ -80,8 +80,10 @@
     <div class="pp-sub">
         @if($scope === 'all')
             <b>Lahat ng may balanse</b> (potential collectibles, kahit anong stage) — naka-group per Agent.
+        @elseif($scope === 'inprod')
+            Mga order na <b>nasa production pa</b> — HOLD, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA — naka-group per Agent.
         @else
-            Mga order na <b>naka-tag na DISPATCH</b> (ready for delivery) — naka-group per Agent.
+            Mga order na <b>naka-tag na DISPATCH</b> (kasama ang UNPAID, ready for delivery) — naka-group per Agent.
         @endif
         <b>{{ $orderCount }}</b> order · <b>{{ $agentCount }}</b> agent.
     </div>
@@ -106,6 +108,9 @@
             <label>Scope</label>
             <div class="pp-scope">
                 <a href="{{ url()->current() }}?scope=dispatch" class="{{ $scope === 'dispatch' ? 'on' : '' }}">Naka-tag na DISPATCH</a>
+                {{-- (2026-11-27, Andrew) Nasa production pa: HOLD, FOR SAMPLE, FOR APPROVAL,
+                     FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA --}}
+                <a href="{{ url()->current() }}?scope=inprod" class="{{ $scope === 'inprod' ? 'on' : '' }}" title="HOLD, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA">Nasa Production (HOLD → QA)</a>
                 <a href="{{ url()->current() }}?scope=all" class="{{ $scope === 'all' ? 'on' : '' }}">Lahat ng may balanse</a>
             </div>
         </div>
@@ -125,6 +130,16 @@
                 <option value="">— Lahat —</option>
                 @foreach($stageOptions as $st)
                     <option value="{{ $st }}" {{ ($filters['stage'] ?? '') === $st ? 'selected' : '' }}>{{ $st }}</option>
+                @endforeach
+            </select>
+        </div>
+        {{-- (2026-12-07, Andrew) Shop filter — para makita lang ang isang shop. --}}
+        <div class="fld">
+            <label>Shop</label>
+            <select name="shop">
+                <option value="">— Lahat —</option>
+                @foreach(($shopOptions ?? collect()) as $sh)
+                    <option value="{{ $sh }}" {{ (string)($filters['shop'] ?? '') === (string)$sh ? 'selected' : '' }}>{{ $sh }}</option>
                 @endforeach
             </select>
         </div>
@@ -166,6 +181,11 @@
                     <tr>
                         <th>Agent Name</th>
                         <th>SALES#</th>
+                        <th>Project</th>
+                        <th>Shop</th>
+                        <th>Production Status</th>
+                        {{-- (2026-12-02, Andrew) Dagdag na column — kabuuang piraso, numero lang. --}}
+                        <th class="num">Pcs</th>
                         @if(($filters['scope'] ?? 'dispatch') === 'all')<th>Stage</th>@endif
                         <th class="num">Total Amount</th>
                         <th class="num">Pending Balance</th>
@@ -181,6 +201,19 @@
                                 <a class="sale-num" href="{{ route('sales.prototype.show', $r['id']) }}" target="_blank">{{ $r['number'] }}</a>
                                 @if(!empty($r['customer']))<div style="font-size:.72rem;color:#94a3b8;">{{ $r['customer'] }}</div>@endif
                             </td>
+                            {{-- Andrew 2026-11-26: dagdag na column — Project name at Shop (read-only) --}}
+                            <td style="font-size:.78rem;max-width:220px;">{{ $r['project'] ?: '—' }}</td>
+                            <td><span style="font-size:.72rem;background:#f1f5f9;color:#334155;border-radius:6px;padding:2px 8px;font-weight:600;">{{ $r['shop'] ?: '—' }}</span></td>
+                            {{-- Andrew 2026-11-27: bagong Production Status column (read-only) --}}
+                            @php $ps = $r['prod_status'] ?? '—'; @endphp
+                            <td>
+                                <span style="font-size:.72rem;border-radius:6px;padding:2px 8px;font-weight:700;
+                                    @if($ps === 'UNPAID') background:#fef3c7;color:#92400e;
+                                    @elseif($ps === 'DISPATCH') background:#dcfce7;color:#166534;
+                                    @else background:#eef2ff;color:#4338ca; @endif
+                                ">{{ $ps }}</span>
+                            </td>
+                            <td class="num">{{ number_format((int) ($r['pieces'] ?? 0)) }}</td>
                             @if(($filters['scope'] ?? 'dispatch') === 'all')
                                 <td><span style="font-size:.72rem;background:#eef2ff;color:#4338ca;border-radius:6px;padding:2px 8px;font-weight:600;">{{ $r['stage'] ?: '—' }}</span></td>
                             @endif
@@ -191,7 +224,8 @@
                         </tr>
                     @endforeach
                     <tr class="subtotal">
-                        <td colspan="{{ ($filters['scope'] ?? 'dispatch') === 'all' ? 3 : 2 }}">Subtotal — {{ $g['agent'] }}</td>
+                        <td colspan="{{ ($filters['scope'] ?? 'dispatch') === 'all' ? 7 : 6 }}">Subtotal — {{ $g['agent'] }}</td>
+                        <td class="num">{{ number_format((int) ($g['sub']['pieces'] ?? 0)) }}</td>
                         <td class="num">₱{{ number_format($g['sub']['total'], 2) }}</td>
                         <td class="num">₱{{ number_format($g['sub']['pending'], 2) }}</td>
                         <td class="num">₱{{ number_format($g['sub']['verified'], 2) }}</td>

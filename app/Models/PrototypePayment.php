@@ -34,6 +34,28 @@ class PrototypePayment extends Model
         return $this->belongsTo(PrototypeSale::class, 'prototype_sale_id');
     }
 
+    /**
+     * Kapag may nabago sa payment, i-clear ang cached na Pending Balance card ng
+     * may-ari ng sale — para agad nawawala ang reminder pagka-verify ng bayad
+     * (Andrew 2026-11-14). Read-only ito sa data; cache invalidation lang.
+     */
+    protected static function booted()
+    {
+        $forget = function ($payment) {
+            try {
+                $agentId = \App\Models\PrototypeSale::where('id', $payment->prototype_sale_id)->value('sales_agent_id');
+                if ($agentId) {
+                    \Illuminate\Support\Facades\Cache::forget('pending_balance:' . $agentId);
+                }
+            } catch (\Throwable $e) {
+                // Huwag ipa-crash ang payment flow dahil lang sa cache.
+            }
+        };
+
+        static::saved($forget);
+        static::deleted($forget);
+    }
+
     public function paymentAccount()
     {
         return $this->belongsTo(PaymentAccount::class, 'payment_account_id');

@@ -216,7 +216,30 @@ class PrototypeSalesController extends Controller
         // Pinakamalaking balanse muna (kung ano ang dapat singilin).
         usort($rows, fn($a, $b) => $b['balance'] <=> $a['balance']);
 
-        return view('sales.prototype.board', compact('departments', 'rows', 'totals', 'deptStats', 'stateStats', 'user', 'pendingVerify', 'agentOptions', 'stageOptions', 'showPaid', 'archiveFilter'));
+        // Last notification info per sale (payment reminder cooldown display) — Andrew 2026-11-13.
+        // Kapareho ng Manager List logic, para pantay ang bell sa dalawang page.
+        // Additive lang: walang binabago sa existing rows/totals.
+        $lastNotifs = collect();
+        $saleIdsForNotifs = array_column($rows, 'id');
+        if (!empty($saleIdsForNotifs)) {
+            $lastNotifs = \App\Models\SaleNotification::whereIn('sale_id', $saleIdsForNotifs)
+                ->orderBy('created_at', 'desc')
+                ->get()
+                ->groupBy('sale_id')
+                ->map(function ($group) {
+                    return $group->groupBy('type')->map(function ($typeGroup) {
+                        $latest = $typeGroup->first();
+                        return [
+                            'last_at' => $latest->created_at,
+                            'reminder_count' => $typeGroup->max('reminder_count'),
+                        ];
+                    });
+                });
+        }
+        // Bell visible sa manager-level at admin/COO lang (kapareho ng Manager List gate).
+        $canNotifyAgent = $user && ($user->isManager() || $user->isCoo());
+
+        return view('sales.prototype.board', compact('departments', 'rows', 'totals', 'deptStats', 'stateStats', 'user', 'pendingVerify', 'agentOptions', 'stageOptions', 'showPaid', 'archiveFilter', 'lastNotifs', 'canNotifyAgent'));
     }
 
     /**
@@ -594,6 +617,24 @@ class PrototypeSalesController extends Controller
     public function dayLoad(Request $request)
     {
         $date = $request->date;
+
+        // Dept-aware (Andrew 2026-11-08): ang 180/day capacity, closed dates at overload ay
+        // CLASS lang. Walang limit ang iPrint / Consol — kahit ilan ang ilagay nila.
+        $deptReq = strtolower(trim((string) $request->dept));
+        $isClassDept = ($deptReq === '' || in_array($deptReq, ['class', '4', 'cutting', 'sewing'], true));
+        if (!$isClassDept) {
+            return response()->json([
+                'date' => $date,
+                'limit' => null,
+                'effective' => 0,
+                'overloaded' => false,
+                'closed' => false,
+                'reason' => null,
+                'apply_capacity' => false,
+                'message' => null,
+            ]);
+        }
+
         $limit = 180;
         $effective = $this->getClassDayLoad($date);
         // Class closed-date switch (Prod Manager / CEO / COO) — additive flag so the
@@ -1163,6 +1204,24 @@ class PrototypeSalesController extends Controller
         $overallTax = $request->tax ?: 0;
         $overallTotal = $request->total_amount ?: 0;
         $overallDeposit = $request->deposit_paid ?: 0;
+
+        // (2026-12-04, Andrew) SERVER-SIDE CAP: hindi puwedeng lumampas ang bayad
+        // sa grand total. Halimbawa grand total 10,000, bayad 10,020 -> itatama
+        // sa 10,000. Clamp lang (hindi reject) para hindi masira ang existing
+        // flows, at 0 ang floor. Kung 0 ang total (PO / walang items), skip.
+        $capTotal = (float) $overallTotal;
+        $capDeposit = (float) $overallDeposit;
+        if ($capTotal > 0 && $capDeposit > $capTotal + 0.005) {
+            \Log::warning('prototype_sales.store payment clamped to grand total', [
+                'user_id' => auth()->id(),
+                'grand_total' => $capTotal,
+                'submitted_deposit' => $capDeposit,
+            ]);
+            $overallDeposit = round($capTotal, 2);
+            $request->merge(['deposit_paid' => $overallDeposit]);
+            $capDeposit = $overallDeposit;
+        }
+        $effectiveDepositCap = $capTotal > 0 ? $capTotal : null;
         
         // PO (purchase order) handling: no payment now, only PO reference + PO form photo
         $isPo = ($request->payment_type === 'po');
@@ -1202,6 +1261,31 @@ class PrototypeSalesController extends Controller
                 $manualDeptDeposits = [];
             }
         }
+
+        // (2026-12-04, Andrew) Per-department cap: ang bayad sa isang department
+        // ay hindi puwedeng lumampas sa total ng department na iyon. Halimbawa
+        // iPrint 4,000 at Class 6,000, tapos 5,000 ang nailagay sa iPrint —
+        // ibabalik sa 4,000 bago pa man ma-save, at ang natitira ay hindi
+        // basta nawawala: ibinabalik sa nangangailangan (see below).
+        if ($isMultiDept) {
+            foreach ($manualDeptDeposits as $mdCode => $mdAmt) {
+                $mdTotal = 0;
+                if (isset($deptGroups[$mdCode])) {
+                    foreach ($deptGroups[$mdCode] as $mdItem) {
+                        $mdBase = $mdItem['totalPrice'] ?? $mdItem['unitPrice'] ?? $mdItem['price'] ?? 0;
+                        $mdPrint = (($mdItem['productType'] ?? '') === 'print_only') ? 0 : ($mdItem['printing']['printSubtotal'] ?? 0);
+                        $mdTotal += $mdBase + $mdPrint;
+                    }
+                }
+                if ($mdTotal > 0 && $mdAmt > $mdTotal) {
+                    \Log::warning('prototype_sales.store dept deposit clamped', [
+                        'user_id' => auth()->id(), 'dept' => $mdCode,
+                        'submitted' => $mdAmt, 'dept_total' => $mdTotal,
+                    ]);
+                    $manualDeptDeposits[$mdCode] = round($mdTotal, 2);
+                }
+            }
+        }
         
         foreach ($deptGroups as $deptCode => $items) {
             $deptIndex++;
@@ -1232,6 +1316,10 @@ class PrototypeSalesController extends Controller
                 $deptTax = $overallTax;
                 $deptTotal = $overallTotal;
                 $deptDeposit = $overallDeposit;
+                // (2026-12-04, Andrew) Parehong cap sa single-dept path.
+                if ($deptTotal > 0 && $deptDeposit > $deptTotal) {
+                    $deptDeposit = $deptTotal;
+                }
             } else {
                 // Multiple departments: use actual item prices as ground truth
                 // Calculate total of ALL items across all departments (including print costs)
@@ -1562,8 +1650,11 @@ public function details(Request $request, string $id)
         if ($fileList) $imgSections[] = $fileList;
         
         $colorList = [];
+        // iPrint (1) & Consol (2): design ang pinapa-approve, hindi color (Andrew 2026-11-08).
+        $__designDept = in_array((int) ($sale->department_id ?? 0), [1, 2], true);
+        $__colorRefLabel = $__designDept ? '🖼️ Approved Design' : '🎯 Approved Color';
         foreach ($designImgs as $d) {
-            if (($d['type'] ?? '') === 'sample_color') $colorList[] = ['url' => $d['url'] ?? '', 'label' => '🎯 Approved Color'];
+            if (($d['type'] ?? '') === 'sample_color') $colorList[] = ['url' => $d['url'] ?? '', 'label' => $__colorRefLabel];
         }
         if ($colorList) $imgSections[] = $colorList;
         
@@ -1829,14 +1920,30 @@ public function details(Request $request, string $id)
             ->values();
         $currentUser = auth()->user();
         $isManager = $currentUser && $currentUser->isManager();
+        // (2026-12-05, Andrew) Approve/Reject buttons din para sa iPrint Manager
+        // (Leslie #64) — iPrint na benta lang ang nakikita niya.
+        $canApproveChanges = $currentUser && $currentUser->canApproveChangesFor($sale);
         // GA role: simplified read-only view (no phone, payments, order items, audit history)
         // Trimmer/QA (Andrew 2026-10-21): parehong restricted view — walang Add Product,
         // Reprocess Order, Payment, Balance, Payment History. Visibility lang sa production.
         $isGa = $currentUser && ($currentUser->isGa() || $currentUser->isTrimmerQa());
         // Sales agents can view the production slip but cannot modify it (checklist, GA/QA boxes, comments)
-        $canEditProdSlip = $currentUser && !$currentUser->isSalesAgent();
+        // Andrew 2026-11-13: CPO/CMO din — full kanban, pero read-only ang Production/Freebie slip checkboxes at comments.
+        $canEditProdSlip = $currentUser && !$currentUser->isSalesAgent() && !$currentUser->isKanbanReadOnlySlip();
+        // (2026-11-26, Andrew) Si AJ Lastima (CMO) ay pwedeng mag-tick ng GA lang —
+        // QA1/QA2 at comments ay read-only pa rin.
+        $canTickGaSlip = $currentUser && $currentUser->canTickGaSlip();
         // COO can give production feedback too (but is NOT a manager otherwise)
-        $canGiveFeedback = $currentUser && ($isManager || $currentUser->isCoo() || $currentUser->isQa());
+        // Andrew 2026-11-13: Dept managers (iPrint / Consol) din — manager na rin ang account,
+        // hindi lang sales agent. Naka-scope sa sariling department (check sa baba).
+        $canGiveFeedback = $currentUser && ($isManager || $currentUser->isCoo() || $currentUser->isQa() || $currentUser->isDeptManager());
+        // Dept-scoped managers: feedback lang sa sale ng sariling department.
+        if ($canGiveFeedback && $currentUser->isDeptManager() && !$currentUser->isAdmin() && !$currentUser->isCoo() && !$currentUser->isQa() && !$isManager) {
+            $__fbDept = $currentUser->scopedDepartmentId();
+            if ($__fbDept && (int) $sale->department_id !== (int) $__fbDept) {
+                $canGiveFeedback = false;
+            }
+        }
         
         // Tagging Timeline (time tagged + gaano katagal per stage) — Manager / CEO / COO only.
         // Read-only, additive; hindi ito tumatakbo para sa ibang roles para wala naming extra query.
@@ -1852,12 +1959,15 @@ public function details(Request $request, string $id)
         // Determine if editing is allowed (not delivered/completed)
         $canEdit = !in_array($sale->kanban_status, ['delivered', 'completed', 'cancelled']);
 
-        // Reprocess lock: once the order is tagged PRINTING (or any later
-        // production stage), regular users lose reprocess access. Only
+        // Reprocess lock: once the order is tagged FOR FORMAT or any later
+        // production stage, regular users lose reprocess access. Only
         // CEO (admin), Class Manager (prod_manager) and COO can override.
-        $startedStages = ['PRINTING', 'PRESSING', 'CUTTING', 'SEWING', 'QA', 'DISPATCH', 'UNPAID', 'DONE'];
+        // (Andrew 2026-11-13: idinagdag ang FOR FORMAT sa lock.)
+        $startedStages = ['FOR FORMAT', 'PRINTING', 'PRESSING', 'CUTTING', 'SEWING', 'QA', 'DISPATCH', 'UNPAID', 'DONE'];
         $productionStarted = in_array($sale->production_stage ?? '', $startedStages, true);
-        $canOverrideReprocess = $currentUser && ($currentUser->isAdmin() || $currentUser->isProdManager() || $currentUser->isCoo());
+        // (2026-12-05, Andrew) Idinagdag ang iPrint Manager (Leslie #64) — iPrint na
+        // benta lang (naka-scope sa sariling department ang bawat page).
+        $canOverrideReprocess = $currentUser && ($currentUser->isAdmin() || $currentUser->isProdManager() || $currentUser->isCoo() || $currentUser->isIprintManager());
 
         // SUBCON (Andrew 2026-10-08): Prod Manager / CEO / COO only. Kapag naka-tag,
         // LOCKED ang production status hangga't hindi i-undo ang Subcon.
@@ -2027,7 +2137,7 @@ public function details(Request $request, string $id)
         return view('sales.prototype.show', compact(
             'sale', 'services', 'kanbanItem', 'relatedSales',
             'overallGroupSubtotal', 'overallGroupTotal', 'overallGroupDeposit', 'overallGroupBalance',
-            'progressPercent', 'pendingChanges', 'isManager', 'isGa', 'canGiveFeedback', 'canEdit', 'canEditProdSlip',
+            'progressPercent', 'pendingChanges', 'isManager', 'isGa', 'canGiveFeedback', 'canEdit', 'canEditProdSlip', 'canTickGaSlip',
             'currentUser',
             'productionStarted', 'canOverrideReprocess',
             'canSubcon', 'subconLocked', 'subconLog', 'subconByName',
@@ -2193,7 +2303,10 @@ public function details(Request $request, string $id)
         }
         
         $user = auth()->user();
-        if (!$user || !$user->isManager()) {
+        // (2026-12-05, Andrew) iPrint Manager (Leslie #64) can approve Reprocess
+        // and Add Product requests — scoped to iPrint sales only.
+        $__approveSale = \DB::table('prototype_sales')->find($change->sale_id);
+        if (!$user || !$user->canApproveChangesFor($__approveSale)) {
             return response()->json(['success' => false, 'message' => 'Only managers can approve changes.']);
         }
         
@@ -2258,8 +2371,19 @@ public function details(Request $request, string $id)
             $servicesAfter = $currentServices;
         }
 
-        // Calculate new totals
-        $subtotal = $servicesAfter ? array_sum(array_column($servicesAfter, 'totalPrice')) : 0;
+        // Calculate new totals.
+        // BUG FIX (Andrew 2026-11-12): dating `array_column($servicesAfter,'totalPrice')` lang —
+        // hindi kasama ang printing (printing.printSubtotal), kaya bumababa ang total
+        // pag ina-approve (5150 -> 2220). Pareho na ngayon sa addProduct/reprocess.
+        $__svcTotalApprove = function ($svc) {
+            if (!is_array($svc)) { return 0; }
+            $base = floatval($svc['totalPrice'] ?? $svc['unitPrice'] ?? 0);
+            $print = (($svc['productType'] ?? '') === 'print_only')
+                ? 0
+                : floatval($svc['printing']['printSubtotal'] ?? 0);
+            return $base + $print;
+        };
+        $subtotal = $servicesAfter ? array_sum(array_map($__svcTotalApprove, $servicesAfter)) : 0;
         $totalAmount = $subtotal; // no 12% tax per Andrew's rule
         
         // Compute NET paid: VERIFIED payments only minus completed refunds.
@@ -2400,7 +2524,9 @@ public function details(Request $request, string $id)
         }
         
         $user = auth()->user();
-        if (!$user || !$user->isManager()) {
+        // (2026-12-05, Andrew) Katulad ng approve: iPrint Manager, iPrint sales lang.
+        $__rejectSale = \DB::table('prototype_sales')->find($change->sale_id);
+        if (!$user || !$user->canApproveChangesFor($__rejectSale)) {
             return response()->json(['success' => false, 'message' => 'Only managers can reject changes.']);
         }
         
@@ -2448,6 +2574,11 @@ public function details(Request $request, string $id)
         if (!$user) {
             return response()->json(['success' => false, 'message' => 'Please log in to add comments.']);
         }
+
+        // Andrew 2026-11-13: CPO/CMO — read-only. Walang commenting.
+        if ($user->isKanbanReadOnlySlip()) {
+            return response()->json(['success' => false, 'message' => 'Read-only access. Hindi pwedeng mag-comment.'], 403);
+        }
         
         $request->validate([
             'comment' => 'required|string|max:1000',
@@ -2485,7 +2616,8 @@ public function details(Request $request, string $id)
     public function storeProductionFeedback(Request $request, string $id)
     {
         $user = auth()->user();
-        if (!$user || !($user->isManager() || $user->isCoo() || $user->isQa())) {
+        // Andrew 2026-11-13: kasama na ang dept managers (iPrint / Consol) — sariling dept lang.
+        if (!$user || !($user->isManager() || $user->isCoo() || $user->isQa() || $user->isDeptManager())) {
             return response()->json(['success' => false, 'message' => 'Only managers, the COO, and QA can give production feedback.']);
         }
 
@@ -2497,6 +2629,14 @@ public function details(Request $request, string $id)
         // Prod manager is Class-only
         if ($user && $user->isClassScoped() && (int) $sale->department_id !== 4) {
             abort(403, 'Class department only.');
+        }
+
+        // Dept manager (iPrint / Consol): sariling department lang.
+        if ($user && $user->isDeptManager() && !$user->isAdmin() && !$user->isCoo() && !$user->isQa() && !$user->isManager()) {
+            $__fbDept = $user->scopedDepartmentId();
+            if ($__fbDept && (int) $sale->department_id !== (int) $__fbDept) {
+                abort(403, 'Sariling department lang ang pwedeng bigyan ng feedback.');
+            }
         }
 
         if (!$sale->sales_agent_id) {
@@ -3185,6 +3325,77 @@ public function details(Request $request, string $id)
     }
 
     /**
+     * Shop label para sa Pending Payment list (Andrew 2026-11-26).
+     *
+     * Ang "Shop / Department" sa garment form (iPrint / Consol) ay naka-save
+     * bilang department ng sale, kaya iyon ang primary source. Fallback sa
+     * department_name. Read-only: walang binabago sa data.
+     */
+    /**
+     * Project name ng sale (Andrew 2026-11-26) — una sa services[].project_name,
+     * tapos sa sublimationForm.projectName. Kapag marami (additional orders),
+     * pinagsasama. Read-only.
+     */
+    /**
+     * (2026-12-02, Andrew) Kabuuang piraso ng isang sale — kinukuha sa services
+     * (quantity o totalQty). Read-only, number lang ang ipapakita sa listahan.
+     */
+    private function piecesForSale($sale): int
+    {
+        if (!$sale) {
+            return 0;
+        }
+        $services = $sale->services ?? null;
+        if (is_string($services)) {
+            $services = json_decode($services, true);
+        }
+        if (!is_array($services)) {
+            return 0;
+        }
+        $sum = 0;
+        foreach ($services as $it) {
+            if (!is_array($it)) {
+                continue;
+            }
+            $q = $it['quantity'] ?? ($it['totalQty'] ?? ($it['sublimationForm']['quantity'] ?? 0));
+            $sum += (int) $q;
+        }
+        return $sum;
+    }
+
+    private function projectLabelForSale($sale): string
+    {
+        if (!$sale) return '';
+        $services = $sale->services ?? null;
+        if (is_string($services)) { $services = json_decode($services, true); }
+        if (!is_array($services)) return '';
+        $names = [];
+        foreach ($services as $it) {
+            if (!is_array($it)) continue;
+            $p = trim((string) ($it['project_name'] ?? ($it['sublimationForm']['projectName'] ?? '')));
+            if ($p !== '' && !in_array($p, $names, true)) $names[] = $p;
+        }
+        return implode(' · ', $names);
+    }
+
+    private function shopLabelForSale($sale): string
+    {
+        if (!$sale) return '—';
+        $name = null;
+        if (!empty($sale->department_id)) {
+            $name = \DB::table('sales_departments')->where('id', $sale->department_id)->value('name');
+        }
+        if (!$name && !empty($sale->department_name)) {
+            $name = $sale->department_name;
+        }
+        if (!$name) {
+            $code = $this->departmentCodeForSale($sale);
+            $name = $code ? ucfirst($code) : '—';
+        }
+        return $name ?: '—';
+    }
+
+    /**
      * Save a base64 data-URL image to public/<subdir> and return the public URL.
      * Returns the original value if it is not a data URL (already a path/URL).
      */
@@ -3622,11 +3833,23 @@ public function details(Request $request, string $id)
 
         // Calculate totals
         $totalBefore = $sale->total_amount;
-        $totalAfter = array_sum(array_map(fn($svc) => floatval($svc['totalPrice'] ?? 0), $servicesAfter));
-        $totalBefore = max($totalBefore, array_sum(array_map(fn($svc) => floatval($svc['totalPrice'] ?? 0), $servicesBefore)));
+        // Item total para sa change totals — dapat kasama ang PRINTING (printSubtotal),
+        // hindi lang ang totalPrice. Kung hindi, bumababa ang total pag nagdagdag ng item
+        // (Andrew 2026-11-12: 5150 -> 2220 kahit nag-add). print_only: totalPrice na ang print.
+        $__svcTotal = function ($svc) {
+            $base = floatval($svc['totalPrice'] ?? $svc['unitPrice'] ?? 0);
+            $print = (($svc['productType'] ?? '') === 'print_only') ? 0 : floatval($svc['printing']['printSubtotal'] ?? 0);
+            return $base + $print;
+        };
+        $totalAfter = array_sum(array_map($__svcTotal, $servicesAfter));
+        $totalBefore = max($totalBefore, array_sum(array_map($__svcTotal, $servicesBefore)));
 
         // Generate summary
-        $summary = 'Added: ' . $productName . ' x' . $totalQty . ' (₱' . number_format($itemTotal, 2) . ')';
+        // Summary: isama ang printing para tugma sa total na idadagdag (hindi lang garment price)
+        $__printAdd = (($item['productType'] ?? '') === 'print_only') ? 0 : floatval($item['printing']['printSubtotal'] ?? 0);
+        $__summaryTotal = $itemTotal + $__printAdd;
+        $summary = 'Added: ' . $productName . ' x' . $totalQty . ' (₱' . number_format($__summaryTotal, 2) . ')'
+            . ($__printAdd > 0 ? ' — kasama ₱' . number_format($__printAdd, 2) . ' printing' : '');
 
         // Save as pending change request (like submitChange)
         $user = auth()->user();
@@ -3711,19 +3934,20 @@ public function details(Request $request, string $id)
             return response()->json(['success' => false, 'message' => 'You must be logged in to reprocess orders.'], 401);
         }
 
-        // PRODUCTION-STARTED LOCK: once the order is tagged PRINTING (or any
+        // PRODUCTION-STARTED LOCK: once the order is tagged FOR FORMAT (or any
         // later production stage), regular users can no longer reprocess it.
         // Only CEO (admin), Class Manager (prod_manager) and COO may override.
         // Any wasted output from the started run is tracked via Damage Reports
         // (manual flow — not auto-created here, to keep that system untouched).
+        // (Andrew 2026-11-13: idinagdag ang FOR FORMAT sa lock.)
         $user = auth()->user();
-        $startedStages = ['PRINTING', 'PRESSING', 'CUTTING', 'SEWING', 'QA', 'DISPATCH', 'UNPAID', 'DONE'];
+        $startedStages = ['FOR FORMAT', 'PRINTING', 'PRESSING', 'CUTTING', 'SEWING', 'QA', 'DISPATCH', 'UNPAID', 'DONE'];
         $productionStarted = in_array($sale->production_stage ?? '', $startedStages, true);
-        $canOverride = $user && ($user->isAdmin() || $user->isProdManager() || $user->isCoo());
+        $canOverride = $user && ($user->isAdmin() || $user->isProdManager() || $user->isCoo() || $user->isIprintManager());
         if ($productionStarted && !$canOverride) {
             return response()->json([
                 'success' => false,
-                'message' => 'Cannot reprocess — order is already tagged ' . $sale->production_stage . ' (production started). Only CEO / Class Manager / COO can reprocess at this point. If work was already done, report it via a Damage Report instead.',
+                'message' => 'Cannot reprocess — order is already tagged ' . $sale->production_stage . ' (production started). Only CEO / Class Manager / COO / iPrint Manager (iPrint orders) can reprocess at this point. If work was already done, report it via a Damage Report instead.',
             ], 403);
         }
 
@@ -3907,7 +4131,15 @@ public function details(Request $request, string $id)
         $servicesAfter = [$item];
 
         $totalBefore = $sale->total_amount;
-        $totalAfter = array_sum(array_map(fn($svc) => floatval($svc['totalPrice'] ?? 0), $servicesAfter));
+        // Item total para sa change totals — dapat kasama ang PRINTING (printSubtotal),
+        // hindi lang ang totalPrice. Kung hindi, bumababa ang total pag nagdagdag ng item
+        // (Andrew 2026-11-12: 5150 -> 2220 kahit nag-add). print_only: totalPrice na ang print.
+        $__svcTotal = function ($svc) {
+            $base = floatval($svc['totalPrice'] ?? $svc['unitPrice'] ?? 0);
+            $print = (($svc['productType'] ?? '') === 'print_only') ? 0 : floatval($svc['printing']['printSubtotal'] ?? 0);
+            return $base + $print;
+        };
+        $totalAfter = array_sum(array_map($__svcTotal, $servicesAfter));
 
         $summary = 'Reprocess: ' . $productName . ' x' . $totalQty . ' (₱' . number_format($itemTotal, 2) . ') — old total: ₱' . number_format($totalBefore, 2);
 
@@ -4247,7 +4479,48 @@ $services = json_decode($sale->services, true);
                 continue;
             }
 
+            // (2026-11-26, sale 797) Ang GARMENT item na dumaan sa Reprocess/Add Product
+            // ay may `sublimationForm` PERO sizes lang ang laman nito (walang garment,
+            // specifications, parts, roster, projectName). Dati, dito ito napupunta sa
+            // sublimation branch -> partRows=[], roster=[], sizes=["KRIZ (XL), KEN (XL)"]
+            // bilang ISANG string entry -> BLANKO ang production slip kahit may
+            // sizesWithNames / subItems / printing ang item.
+            // Kapag productType=garment at WALANG tunay na spec content sa
+            // sublimationForm, gamitin ang buildGarmentSlip() (printing +
+            // sizesWithNames + subItems) -- parehong ginagamit ng Add-on Slip.
+            if (($item['productType'] ?? '') === 'garment') {
+                $__sf = is_array($item['sublimationForm'] ?? null) ? $item['sublimationForm'] : [];
+                $__hasSpec = !empty($__sf['garment']['name'])
+                    || !empty($__sf['specifications'])
+                    || !empty($__sf['parts'])
+                    || !empty($__sf['roster'])
+                    || !empty($__sf['projectName']);
+                if (!$__hasSpec) {
+                    $__g = $this->buildGarmentSlip($item, count($slips));
+                    // Kung may naka-lista naming sa sublimationForm.sizes
+                    // (e.g. "KRIZ (XL), KEN (XL), FAH (XL)"), ipakita sa Description
+                    // para hindi mawala ang impormasyon -- display only.
+                    if (empty($__g['allRosters']) && !empty($__sf['sizes'])) {
+                        $__line = is_array($__sf['sizes']) ? implode(', ', array_map('strval', $__sf['sizes'])) : (string) $__sf['sizes'];
+                        if (trim($__line) !== '' && trim((string) $__g['description']) === '') {
+                            $__g['description'] = $__line;
+                        }
+                    }
+                    $slips[] = $__g;
+                    continue;
+                }
+            }
+
             $sf = $item['sublimationForm'];
+            // (2026-11-25) Garment/Grab orders (582, 619, 642, 745, 758) carry a STRING
+            // `sizes` ("YALEX BLACK M (M), ...") instead of an array, at wala ring
+            // specifications/parts. Dati ito ay nag-500 sa "foreach() argument must be
+            // of type array|object" — kaya "Failed to load" ang Additional Slip.
+            foreach (['roster', 'sizes', 'parts', 'specifications', 'specs'] as $__k) {
+                if (isset($sf[$__k]) && !is_array($sf[$__k])) {
+                    $sf[$__k] = [];
+                }
+            }
             $specs = $sf['specifications'] ?? [];
             $partRows = [];
             $garmentName = $sf['garment']['name'] ?? '';
@@ -4271,9 +4544,35 @@ $services = json_decode($sale->services, true);
 
             // Roster data — from this item only
             $allRosters = $sf['roster'] ?? [];
-
-            // Sizes (from sublimation or fallback)
             $sizes = $sf['sizes'] ?? [];
+
+            // Kapag walang `roster` pero may `columns` ang sizes (Excel import na
+            // POSITION ang unang column at walang pangalan ng tao), buuin ang
+            // roster mula sa sizes — para lumabas ang POSITION sa production slip
+            // imbes na Size/Quantity lang. (sale 678, 2026-11-19)
+            if (empty($allRosters)) {
+                foreach ($sizes as $s) {
+                    $hasCols = !empty($s['columns']) && is_array($s['columns']);
+                    $posVal = '';
+                    if ($hasCols) {
+                        foreach ($s['columns'] as $c) {
+                            if (is_array($c) && isset($c[0]) && strtoupper(trim((string) $c[0])) === 'POSITION') {
+                                $posVal = (string) ($c[1] ?? '');
+                                break;
+                            }
+                        }
+                    }
+                    if (!empty($s['name']) || $hasCols) {
+                        $allRosters[] = [
+                            'name' => $s['name'] ?? $posVal,
+                            'size' => $s['size'] ?? '',
+                            'number' => $s['qty'] ?? $s['quantity'] ?? 1,
+                            'qty' => $s['qty'] ?? $s['quantity'] ?? 1,
+                            'columns' => $hasCols ? $s['columns'] : [],
+                        ];
+                    }
+                }
+            }
 
             // Total QTY for THIS product only (avoids pulling in additional-order quantities)
             $totalQty = 0;
@@ -4379,7 +4678,7 @@ $services = json_decode($sale->services, true);
             // Matching key is type|label|product PLUS an occurrence counter, so DUPLICATE
             // labels (e.g. repeated per-piece sizes "SMALL ×1") stay distinct per row
             // instead of collapsing onto one another (which lost/moved the GA/QA ticks).
-            $oldItems = $checklist->items ?? [];
+            $oldItems = is_array($checklist->items) ? $checklist->items : [];
             $merged = $this->mergeChecklistItems($expectedItems, $oldItems);
             if (json_encode($merged) !== json_encode($oldItems)) {
                 $checklist->items = $merged;
@@ -4445,6 +4744,9 @@ $services = json_decode($sale->services, true);
                 'qa2_notes' => $checklist->qa2_notes,
             ],
             'slips' => $slips,
+            // Department of this sale — frontend uses it to gate Class-only UI
+            // (parts counting buttons FRT/BCK/LS/RS live on Class full sublimation only).
+            'department_id' => (int) ($sale->department_id ?? 0),
             // Backward compat: first slip kept as `slip`
             'slip' => $slips[0] ?? [],
         ]);
@@ -4645,6 +4947,36 @@ $services = json_decode($sale->services, true);
             $fabric = is_string($rawFabric) ? $rawFabric : ($rawFabric['name'] ?? '');
             $sizes = $sf['sizes'] ?? [];
 
+            // (2026-11-25, sale 745) Ang `sizes` ay dapat ARRAY ng ['size'=>..,'quantity'=>..].
+            // May mga naunang na-save na GARMENT order (582, 619, 642, 745, 758) kung saan
+            // ang `sizes` ay isang STRING ng variant labels ("YALEX BLACK M (M), ...")
+            // — dito nag-crash ang foreach() sa ibaba at "Failed to load" ang slip.
+            if (is_string($sizes) && trim($sizes) !== '') {
+                $sizes = [[
+                    'size' => trim($sizes),
+                    'price' => 0,
+                    'quantity' => max(1, (int) ($sf['quantity'] ?? $it['quantity'] ?? 1)),
+                ]];
+            } elseif (!is_array($sizes)) {
+                $sizes = [];
+            }
+            // Alisin ang mga hindi-array na entry para hindi sumabog ang loop.
+            $sizes = array_values(array_filter($sizes, 'is_array'));
+
+            // `roster` / `parts` / `specifications` / `specs` ay dapat array din.
+            // (String na roster -> isang pangalan; string na specs/parts -> walang maayos
+            //  na parse, kaya ituring na blangko imbes na sumabog.)
+            if (isset($sf['roster']) && !is_array($sf['roster'])) {
+                $sf['roster'] = (is_string($sf['roster']) && trim($sf['roster']) !== '')
+                    ? [['name' => trim($sf['roster']), 'size' => '', 'number' => 1, 'qty' => 1]]
+                    : [];
+            }
+            foreach (['parts', 'specifications', 'specs'] as $__k) {
+                if (isset($sf[$__k]) && !is_array($sf[$__k])) {
+                    $sf[$__k] = [];
+                }
+            }
+
             // Build partRows from specs — check both normalized and non-normalized keys
             $partRows = [];
             $garmentType = $sf['garmentType'] ?? '';
@@ -4654,11 +4986,24 @@ $services = json_decode($sale->services, true);
                 $partRows[] = ['part' => 'Garment', 'detail' => $gName];
             }
             $specs = $sf['specs'] ?? $sf['specifications'] ?? [];
+            // Normalize spec keys → magandang label (pareho sa MAIN slip).
+            // Ang additional orders ay may hilaw na keys ('neck tape', 'button color',
+            // 'armsleeve'), kaya lumalabas na pangit/duplicate ang label. (sale 638, 2026-11-22)
+            $specLabelNorm = [
+                'necktape' => 'Neck Tape', 'necktaperibbing' => 'Neck Tape',
+                'neckribbingcolor' => 'Neck Ribbing', 'cuffs' => 'Cuffs', 'slit' => 'Slit',
+                'pocket' => 'Pocket', 'collar' => 'Collar', 'neckshape' => 'Neck Shape',
+                'cuttype' => 'Cut Type', 'inner' => 'Inner', 'buttoncolor' => 'Button',
+                'button' => 'Button', 'zippercolor' => 'Zipper', 'innerstr' => 'Inner String',
+                'jersey' => 'Jersey', 'defaultdesign' => 'Design', 'armsleeve' => 'Arm Sleeve',
+                'shoulder' => 'Shoulder', 'sizelabel' => 'Size Label',
+            ];
             foreach ($specs as $label => $val) {
                 $v = is_string($val) ? trim($val) : '';
-                if ($v !== '') {
-                    $partRows[] = ['part' => $label, 'detail' => $v];
-                }
+                if ($v === '') continue;
+                $key = strtolower(preg_replace('/[^a-z0-9]/i', '', (string) $label));
+                $niceLabel = $specLabelNorm[$key] ?? ucwords(str_replace('_', ' ', (string) $label));
+                $partRows[] = ['part' => $niceLabel, 'detail' => $v];
             }
             $partsAdded = $sf['parts'] ?? [];
             if (!empty($partsAdded)) {
@@ -4688,18 +5033,83 @@ $services = json_decode($sale->services, true);
                 }
             } else {
                 foreach ($sizes as $s) {
-                    if (!empty($s['name'])) {
-                        $roster[] = [
-                            'name' => $s['name'] ?? '',
+                    // Kapag walang `name` pero may `columns` (Excel import na POSITION/
+                    // pangalan ang unang column), buuin pa rin ang roster row —
+                    // para hindi mawala ang names sa Additional Production Slip.
+                    // (sale 638 bug, 2026-11-22 Andrew)
+                    $hasCols = !empty($s['columns']) && is_array($s['columns']);
+                    $posVal = '';
+                    if ($hasCols) {
+                        foreach ($s['columns'] as $c) {
+                            if (is_array($c) && isset($c[0]) && strtoupper(trim((string) $c[0])) === 'POSITION') {
+                                $posVal = (string) ($c[1] ?? '');
+                                break;
+                            }
+                        }
+                    }
+                    if (!empty($s['name']) || $hasCols) {
+                        $entry = [
+                            'name' => $s['name'] ?? $posVal,
                             'backNumber' => $s['backNumber'] ?? $s['bckNumber'] ?? $s['number'] ?? '',
                             'size' => $s['size'] ?? '',
                             'number' => $s['number'] ?? 1,
                             'qty' => $s['qty'] ?? $s['quantity'] ?? 1,
                         ];
+                        if ($hasCols) {
+                            $entry['columns'] = $s['columns'];
+                        }
+                        $roster[] = $entry;
                     } else {
                         $cleanSizes[] = $s;
                     }
                 }
+            }
+
+            // (2026-11-22) Panatilihin ang properties ng Excel grid kapag doble ang
+            // header (e.g. POSITION | POSITION): pangalan ng tao sa unang POSITION,
+            // committee/position sa pangalawa. Nakadepende ito sa posisyon, hindi
+            // sa header text, para hindi mag-collide.
+            $columns = [];
+            $positionLabelCol = -1;
+            $hasExcelColsFlag = false;
+            $colCount = 0;
+            foreach ([$rawRoster, $sf['sizes'] ?? []] as $srcRows) {
+                if (!is_array($srcRows)) { continue; }   // (2026-11-25) string sizes guard
+                foreach ($srcRows as $sr) {
+                    if (is_array($sr) && !empty($sr['columns']) && is_array($sr['columns'])) {
+                        $hasExcelColsFlag = true;
+                        $colCount = max($colCount, count($sr['columns']));
+                    }
+                }
+                if ($hasExcelColsFlag) break;
+            }
+            if ($hasExcelColsFlag && $colCount > 1) {
+                $nameIdx = -1;
+                $posIdx = -1;
+                $firstRowCols = null;
+                foreach ([$rawRoster, $sf['sizes'] ?? []] as $srcRows) {
+                    if (!is_array($srcRows)) { continue; }   // (2026-11-25) string sizes guard
+                    foreach ($srcRows as $sr) {
+                        if (is_array($sr) && !empty($sr['columns']) && is_array($sr['columns'])) { $firstRowCols = $sr['columns']; break 2; }
+                    }
+                }
+                if ($firstRowCols) {
+                    foreach ($firstRowCols as $ci => $pair) {
+                        $hdr = strtoupper(trim((string) ($pair[0] ?? '')));
+                        if ($hdr === 'POSITION' || $hdr === 'NAME' || $hdr === 'SURNAME' || $hdr === 'PANGALAN') {
+                            if ($nameIdx < 0) { $nameIdx = $ci; }
+                            elseif ($posIdx < 0) { $posIdx = $ci; }
+                        }
+                    }
+                }
+                foreach ($firstRowCols ? $firstRowCols : [] as $ci => $pair) {
+                    $hdr = (string) ($pair[0] ?? ('COL ' . ($ci + 1)));
+                    $css = '';
+                    if ($ci === $nameIdx) $css = 'roster-name';
+                    elseif ($ci === $posIdx) $css = 'roster-position';
+                    $columns[] = ['header' => $hdr, 'css' => $css];
+                }
+                $positionLabelCol = $posIdx;
             }
 
             $productCards[] = [
@@ -4717,6 +5127,8 @@ $services = json_decode($sale->services, true);
                 'designer' => $sf['designer'] ?? '',
                 'dateNeeded' => $sf['dateNeeded'] ?? '',
                 'rosterMode' => $sf['rosterMode'] ?? false,
+                'columns_meta' => $columns,
+                'position_label_col' => $positionLabelCol,
             ];
         }
 
@@ -4770,14 +5182,14 @@ $services = json_decode($sale->services, true);
                 'additional_items' => $expected,
             ]);
         } else {
-            $old = $checklist->additional_items ?? [];
+            $old = is_array($checklist->additional_items) ? $checklist->additional_items : [];
             $merged = $this->mergeChecklistItems($expected, $old);
             if (json_encode($merged) !== json_encode($old)) {
                 $checklist->additional_items = $merged;
                 $checklist->save();
             }
         }
-        $items = $checklist->additional_items ?? [];
+        $items = is_array($checklist->additional_items) ? $checklist->additional_items : [];
 
         // Map every rendered row to its global checklist index so the frontend posts the
         // correct index when a box is ticked.
@@ -4801,6 +5213,7 @@ $services = json_decode($sale->services, true);
 
         return response()->json([
             'has_additional' => count($productCards) > 0,
+            'department_id' => (int) ($sale->department_id ?? 0),
             'products' => $productCards,
             'sales_number' => $salesNumber,
             'customer_name' => $customerName,
@@ -4834,12 +5247,59 @@ $services = json_decode($sale->services, true);
             return response()->json(['error' => 'Sales agents cannot modify the production slip.'], 403);
         }
 
-        $checklist = \App\Models\ProductionChecklist::where('sale_id', $id)->first();
-        if (!$checklist) {
-            return response()->json(['error' => 'Checklist not found. Create it first.'], 404);
+        // Andrew 2026-11-13: CPO/CMO — read-only.
+        // (2026-11-26, Andrew) EXCEPTION: si AJ Lastima (CMO) ay kailangang makapag-tick
+        // ng GA sa Production at Additional Slip. GA-only ang bubuksan — QA1/QA2 at
+        // comments ay read-only pa rin para sa mga CPO/CMO.
+        if ($user && $user->isKanbanReadOnlySlip() && !$user->canTickGaSlip()) {
+            return response()->json(['error' => 'Read-only access. Hindi pwedeng i-check ang production slip.'], 403);
         }
 
+        // (2026-11-24) Dati, 404 "Checklist not found" kapag wala pang checklist row —
+        // kaya kapag nag-tick ang QA/GA sa slip na hindi pa na-generate, NAWAWALA
+        // ang check (parang hindi nag-save). Ngayon: gumawa ng row on demand.
+        $checklist = \App\Models\ProductionChecklist::firstOrCreate(
+            ['sale_id' => $id],
+            ['items' => [], 'additional_items' => []]
+        );
+
         $input = request()->all();
+
+        // GA-only accounts (CPO/CMO na may GA privilege, 2026-11-26): GA checkbox lang
+        // ang tatanggapin. Bawal ang QA1/QA2, counts, at status changes.
+        if ($user && $user->isKanbanReadOnlySlip() && $user->canTickGaSlip()) {
+            $filtered = [];
+            foreach (['ga_notes', 'ga_done'] as $k) {
+                if (array_key_exists($k, $input)) {
+                    $filtered[$k] = $input[$k];
+                }
+            }
+            foreach (['items', 'additional_items'] as $bucket) {
+                if (empty($input[$bucket]) || !is_array($input[$bucket])) {
+                    continue;
+                }
+                $rows = [];
+                foreach ($input[$bucket] as $row) {
+                    if (!is_array($row)) {
+                        continue;
+                    }
+                    $keep = [];
+                    if (array_key_exists('index', $row)) {
+                        $keep['index'] = $row['index'];
+                    }
+                    if (array_key_exists('ga_done', $row)) {
+                        $keep['ga_done'] = $row['ga_done'];
+                    }
+                    if (count($keep) > 1) {
+                        $rows[] = $keep;
+                    }
+                }
+                if (!empty($rows)) {
+                    $filtered[$bucket] = $rows;
+                }
+            }
+            $input = $filtered;
+        }
 
         // Trimmer/QA (Gizelle, 2026-10-25 Andrew): QA2 column lang ang pwedeng i-save.
         // Ang UI ay nagpapakita ng GA / QA1 / QA2 (read-only reference), kaya dito
@@ -4887,9 +5347,17 @@ $services = json_decode($sale->services, true);
             // Check if this is partial update (array of {index, status}) or full replacement
             if (is_array($incomingItems) && isset($incomingItems[0]['index'])) {
                 // Partial update: apply status changes by index
-                $currentItems = $checklist->items ?? [];
+                $currentItems = is_array($checklist->items) ? $checklist->items : [];
                 foreach ($incomingItems as $update) {
                     $idx = $update['index'] ?? -1;
+                    // (2026-11-24) Kung mas mataas ang index kaysa sa kasalukuyang items
+                    // (hal. bagong slip row na hindi pa naka-merge), palawakin ang array
+                    // para hindi tuluyang mawala ang tick nang tahimik.
+                    if ($idx >= 0 && $idx >= count($currentItems)) {
+                        while (count($currentItems) <= $idx) {
+                            $currentItems[] = ['type' => 'size', 'product' => 0, 'label' => '', 'value' => '', 'status' => 'pending'];
+                        }
+                    }
                     if ($idx >= 0 && $idx < count($currentItems)) {
                         if (isset($update['status'])) {
                             $currentItems[$idx]['status'] = $update['status'];
@@ -4923,9 +5391,13 @@ $services = json_decode($sale->services, true);
         if (isset($input['additional_items'])) {
             $incomingAdd = $input['additional_items'];
             if (is_array($incomingAdd) && isset($incomingAdd[0]['index'])) {
-                $currentAdd = $checklist->additional_items ?? [];
+                $currentAdd = is_array($checklist->additional_items) ? $checklist->additional_items : [];
                 foreach ($incomingAdd as $update) {
                     $idx = $update['index'] ?? -1;
+                    if ($idx >= 0 && $idx >= count($currentAdd)) {
+                        // Same guard as `items` — huwag i-drop nang tahimik ang tick.
+                        break; // additional slip rows cannot be invented; skip safely
+                    }
                     if ($idx >= 0 && $idx < count($currentAdd)) {
                         if (isset($update['status'])) {
                             $currentAdd[$idx]['status'] = $update['status'];
@@ -5204,7 +5676,8 @@ $services = json_decode($sale->services, true);
         
         // Non-admin users only see their own sales (admin & COO see everything)
         // Prod Manager sees ALL Class sales (no agent scoping)
-        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$user->isClassScoped())) {
+        // Andrew 2026-11-13: CPO/CMO (Jemel, Lastima) see ALL cards too — read-only slips lang.
+        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$user->isClassScoped() && !$user->isKanbanReadOnlySlip())) {
             $query->where('sales_agent_id', $user ? $user->id : null);
         }
         // Manager/admin can override photo-completeness restriction on moves
@@ -5325,7 +5798,7 @@ $services = json_decode($sale->services, true);
     public function gaOrderList()
     {
         $user = auth()->user();
-        if (!$user || !($user->isGa() || $user->isManager() || $user->isCoo() || $user->isQa() || $user->isCmo())) {
+        if (!$user || !($user->isGa() || $user->isManager() || $user->isCoo() || $user->isQa() || $user->isCmo() || $user->isDeptManager())) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -5415,7 +5888,12 @@ $services = json_decode($sale->services, true);
                         ->whereNull('completed_at');
                 });
             })
-            ->whereIn('production_stage', ['FOR SAMPLE', 'FOR APPROVAL', 'FOR FORMAT', 'PRINTING', 'PRESSING', 'CUTTING'])
+            // iPrint / Consol (dept 1 & 2): IPAKITA LAHAT kahit anong production status ang naka-tag
+            // (Andrew 2026-11-08). Class at ibang dept: GA work stages lang ang lumalabas.
+            ->where(function ($q) {
+                $q->whereIn('department_id', [1, 2])
+                  ->orWhereIn('production_stage', ['FOR SAMPLE', 'FOR APPROVAL', 'FOR FORMAT', 'PRINTING', 'PRESSING', 'CUTTING']);
+            })
             ->when(filled($q), function ($query) use ($q) {
                 $query->where(function ($sub) use ($q) {
                     $sub->where('sales_number', 'like', '%' . $q . '%')
@@ -5530,7 +6008,109 @@ $services = json_decode($sale->services, true);
             ->distinct()
             ->count('prototype_sale_id');
 
-        return view('sales.prototype.ga-order-list', compact('sales', 'prodStageMap', 'statusToStage', 'departmentLabels', 'departmentColors', 'q', 'stage', 'dept', 'dateFrom', 'dateTo', 'delayedOnly', 'priorityOnly', 'myJobs', 'gaFilter', 'gaUsers', 'assignments', 'activityLogs', 'completedCount', 'dueFilter', 'dueSort', 'dateBasis'));
+        // === STAT COUNTERS — BUONG DATASET, HINDI LANG ANG PAGE (Andrew 2026-11-19) ===
+        // BUG (naayos ngayon): dating kinukuha ang counts sa `$sales->items()` — page 1
+        // lang (50 rows) dahil naka-paginate(50). Kaya ang "FOR FORMAT" stat ay nagpapakita
+        // ng 584 pcs (page 1) pero kapag ni-filter mo ang FOR FORMAT, 840 pcs ang buong
+        // dataset. Hindi nagmamatch — hindi kasalanan ng filter kundi kulang ang bilang.
+        // Ngayon: kino-compute sa BUONG query (walang paginate) para pareho sila lagi.
+        //
+        // Stage resolution (pareho ng dati): production_stage kung meron, else kanban_status map.
+        // Kailangang i-CLONE bago mag-paginate — kaya ang pag-rebuild mula sa parehong filters.
+        $gaStatQuery = \App\Models\PrototypeSale::whereIn('status', ['confirmed', 'in_production', 'pending', 'completed'])
+            ->whereNull('archived_at')
+            ->when($user && $user->isClassScoped(), function ($query) {
+                $query->where('department_id', 4);
+            })
+            ->when($user && $user->isCmo(), function ($query) use ($user) {
+                $query->whereIn('id', function ($sub) use ($user) {
+                    $sub->select('prototype_sale_id')->from('ga_assignments')->where('user_id', $user->id);
+                });
+            })
+            ->when($user && $user->isExternalGa(), function ($query) use ($user) {
+                $query->whereIn('id', function ($sub) use ($user) {
+                    $sub->select('prototype_sale_id')->from('ga_assignments')
+                        ->where('user_id', $user->id)->where('stage', 'FOR FORMAT')->whereNull('completed_at');
+                });
+            })
+            ->where(function ($q) {
+                $q->whereIn('department_id', [1, 2])
+                  ->orWhereIn('production_stage', ['FOR SAMPLE', 'FOR APPROVAL', 'FOR FORMAT', 'PRINTING', 'PRESSING', 'CUTTING']);
+            })
+            ->when(filled($q), function ($query) use ($q) {
+                $query->where(function ($sub) use ($q) {
+                    $sub->where('sales_number', 'like', '%' . $q . '%')
+                        ->orWhere('customer_name', 'like', '%' . $q . '%');
+                });
+            })
+            ->when(filled($stage), function ($query) use ($stage) {
+                $query->where('production_stage', $stage);
+            })
+            ->when(filled($dept), function ($query) use ($dept) {
+                $query->where('department_id', (int) $dept);
+            })
+            ->when(filled($dateFrom), function ($query) use ($dateFrom, $dateBasis) {
+                if ($dateBasis === 'due') {
+                    $query->whereRaw('DATE(COALESCE(rescheduled_date, estimated_completion_date)) >= ?', [$dateFrom]);
+                } else {
+                    $query->whereDate('created_at', '>=', $dateFrom);
+                }
+            })
+            ->when(filled($dateTo), function ($query) use ($dateTo, $dateBasis) {
+                if ($dateBasis === 'due') {
+                    $query->whereRaw('DATE(COALESCE(rescheduled_date, estimated_completion_date)) <= ?', [$dateTo]);
+                } else {
+                    $query->whereDate('created_at', '<=', $dateTo);
+                }
+            })
+            ->when($delayedOnly, function ($query) { $query->where('is_delayed', 1); })
+            ->when($priorityOnly, function ($query) { $query->whereNotNull('priority'); })
+            ->when($myJobs, function ($query) use ($user) {
+                $query->whereIn('id', function ($sub) use ($user) {
+                    $sub->select('prototype_sale_id')->from('ga_assignments')->where('user_id', $user->id);
+                });
+            })
+            ->when(filled($gaFilter), function ($query) use ($gaFilter) {
+                $query->whereIn('id', function ($sub) use ($gaFilter) {
+                    $sub->select('prototype_sale_id')->from('ga_assignments')->where('user_id', (int) $gaFilter);
+                });
+            })
+            ->when($dueFilter === 'overdue', function ($query) {
+                $query->whereNotNull(\DB::raw('COALESCE(rescheduled_date, estimated_completion_date)'))
+                    ->whereRaw('COALESCE(rescheduled_date, estimated_completion_date) < ?', [now()->toDateString()]);
+            })
+            ->when($dueFilter === 'today', function ($query) {
+                $query->whereRaw('DATE(COALESCE(rescheduled_date, estimated_completion_date)) = ?', [now()->toDateString()]);
+            })
+            ->when($dueFilter === 'soon', function ($query) {
+                $query->whereNotNull(\DB::raw('COALESCE(rescheduled_date, estimated_completion_date)'))
+                    ->whereRaw('COALESCE(rescheduled_date, estimated_completion_date) BETWEEN ? AND ?', [now()->toDateString(), now()->addDays(3)->toDateString()]);
+            })
+            ->when($dueFilter === 'week', function ($query) {
+                $query->whereNotNull(\DB::raw('COALESCE(rescheduled_date, estimated_completion_date)'))
+                    ->whereRaw('COALESCE(rescheduled_date, estimated_completion_date) BETWEEN ? AND ?', [now()->toDateString(), now()->addDays(7)->toDateString()]);
+            })
+            ->when($dueFilter === 'none', function ($query) {
+                $query->whereNull('rescheduled_date')->whereNull('estimated_completion_date');
+            });
+        $gaStatRows = $gaStatQuery->get(['id', 'production_stage', 'kanban_status', 'services', 'is_delayed', 'priority']);
+        $stageCounts = [];
+        $stagePcs = [];
+        foreach ($gaStatRows as $s) {
+            $sl = $s->production_stage ?: ($statusToStage[$s->kanban_status ?? 'new'] ?? 'HOLD');
+            $stageCounts[$sl] = ($stageCounts[$sl] ?? 0) + 1;
+            // Bilang ng pcs (total quantity) per stage (Andrew 2026-09-18)
+            $svcItems = is_string($s->services) ? json_decode($s->services, true) : ($s->services ?? []);
+            $pcs = 0;
+            foreach ((array) $svcItems as $svc) {
+                if (is_array($svc)) $pcs += (int) ($svc['quantity'] ?? 1);
+            }
+            $stagePcs[$sl] = ($stagePcs[$sl] ?? 0) + $pcs;
+        }
+        $delayedCount = $gaStatRows->where('is_delayed', 1)->count();
+        $prioCount = $gaStatRows->whereNotNull('priority')->count();
+
+        return view('sales.prototype.ga-order-list', compact('sales', 'prodStageMap', 'statusToStage', 'departmentLabels', 'departmentColors', 'q', 'stage', 'dept', 'dateFrom', 'dateTo', 'delayedOnly', 'priorityOnly', 'myJobs', 'gaFilter', 'gaUsers', 'assignments', 'activityLogs', 'completedCount', 'dueFilter', 'dueSort', 'dateBasis', 'stageCounts', 'stagePcs', 'delayedCount', 'prioCount'));
     }
 
     /**
@@ -6043,7 +6623,9 @@ $services = json_decode($sale->services, true);
             ->when($scope === 'prio', function ($query) {
                 $query->whereNotNull('priority');
             })
+            // PER-DEPARTMENT priority (Andrew 2026-11-08): i-group muna per dept bago ang Prio 1..15
             ->orderByRaw('priority IS NULL')      // may priority muna (1,2,3...)
+            ->orderBy('department_id', 'asc')
             ->orderBy('priority', 'asc')
             ->orderBy('created_at', 'asc')
             ->get();
@@ -6258,7 +6840,14 @@ $services = json_decode($sale->services, true);
 
         // "dispatch" = naka-tag na DISPATCH (default, dati). "all" = lahat ng may
         // balanse (potential collectibles, kahit anong stage) — Andrew 2026-10-15.
-        $scope = $request->input('scope') === 'all' ? 'all' : 'dispatch';
+        // (2026-11-27, Andrew) Bagong scope sa GITNA: "inprod" = nasa production pa
+        // (HOLD, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING,
+        // SEWING, QA). Nasabotahe ng stranding ang dating 2-option logic, kaya inilista
+        // ang mga valid scope nang tahasan.
+        $reqScope = (string) $request->input('scope');
+        $scope = in_array($reqScope, ['all', 'inprod'], true) ? $reqScope : 'dispatch';
+        $inProdStages = ['HOLD', 'FOR SAMPLE', 'FOR APPROVAL', 'FOR FORMAT', 'PRINTING',
+            'PRESSING', 'CUTTING', 'SEWING', 'QA'];
 
         // Base scope — kaparehong scoping ng Manager List.
         $scopeApply = function ($q) use ($user) {
@@ -6351,18 +6940,55 @@ $services = json_decode($sale->services, true);
             ->orderBy('production_stage')
             ->pluck('production_stage');
 
+        // (2026-12-07, Andrew) Shop filter — parehong basehan ng "Shop" column
+        // (shopLabelForSale: sales_departments.name, fallback department_name/code).
+        // Kinukuha sa DB para eksakto ang label na lumalabas sa table.
+        $shopOptions = collect();
+        $__shopDeptIds = (clone $base)->whereNotNull('department_id')->distinct()->pluck('department_id');
+        if ($__shopDeptIds->isNotEmpty()) {
+            $shopOptions = \DB::table('sales_departments')
+                ->whereIn('id', $__shopDeptIds)
+                ->orderBy('name')
+                ->pluck('name');
+        }
+        $__shopNamesNoDept = (clone $base)->whereNull('department_id')
+            ->whereNotNull('department_name')
+            ->distinct()
+            ->orderBy('department_name')
+            ->pluck('department_name');
+        if ($__shopNamesNoDept->isNotEmpty()) {
+            $shopOptions = $shopOptions->merge($__shopNamesNoDept);
+        }
+
         // ---- List query (may filters) ----
         $query = (clone $base)->with(['payments', 'completedRefunds', 'salesAgent']);
         if ($scope === 'dispatch') {
-            $query->where('production_stage', 'DISPATCH');
+            // (2026-11-27, Andrew) Kasama na ang UNPAID stage — ang sisingilin niya sa
+            // USER ay nagmumula sa DISPATCH at UNPAID orders, dapat sabay makita.
+            $query->whereIn('production_stage', ['DISPATCH', 'UNPAID']);
+        } elseif ($scope === 'inprod') {
+            // (2026-11-27, Andrew) Nasa production pa — HOLD hanggang QA.
+            $query->whereIn('production_stage', $inProdStages);
         }
         $filters = [
             'scope' => $scope,
             'agent_id' => $request->input('agent_id'),
             'stage' => $request->input('stage'),
+            'shop' => $request->input('shop'),
             'q' => $request->input('q'),
             'show_all' => $request->boolean('show_all'),
         ];
+        // (2026-12-07, Andrew) Shop filter — tinutugma ang Shop column sa table.
+        // Sa DB: departamento ayon sa sales_departments.name (o department_name).
+        if ($request->filled('shop')) {
+            $shopVal = trim((string) $request->shop);
+            $shopDeptId = \DB::table('sales_departments')->where('name', $shopVal)->value('id');
+            if ($shopDeptId) {
+                $query->where('department_id', $shopDeptId);
+            } else {
+                $query->whereNull('department_id')->where('department_name', $shopVal);
+            }
+        }
         if ($request->filled('agent_id')) {
             $query->where('sales_agent_id', (int) $request->agent_id);
         }
@@ -6381,20 +7007,30 @@ $services = json_decode($sale->services, true);
         $sales = $query->orderBy('sales_agent_name')->orderBy('id')->get();
 
         $rows = [];
-        $running = ['total' => 0.0, 'pending' => 0.0, 'verified' => 0.0, 'unpaid' => 0.0];
+        $running = ['total' => 0.0, 'pending' => 0.0, 'verified' => 0.0, 'unpaid' => 0.0, 'pieces' => 0];
         foreach ($sales as $s) {
             $pending  = (float) $s->payments->where('payment_status', 'pending')->sum('amount');
             $verified = (float) $s->net_paid;                 // verified payments − completed refunds
             $total    = (float) ($s->total_amount ?? 0);
             $unpaid   = (float) $s->balance_due_computed;     // total − verified − review-settled
             $agent    = $s->sales_agent_name ?: ($s->salesAgent->name ?? 'Unassigned');
+            $shop     = $this->shopLabelForSale($s);
+            $project  = $this->projectLabelForSale($s);
+            // (2026-12-02, Andrew) Column "Pcs" — numero lang, walang "pcs" na salita.
+            $pieces   = $this->piecesForSale($s);
 
             $rows[] = [
                 'agent'     => $agent,
+                'pieces'    => $pieces,
                 'agent_id'  => $s->sales_agent_id,
                 'id'        => $s->id,
                 'number'    => $s->sales_number,
                 'customer'  => $s->customer_name,
+                'shop'      => $shop,
+                'project'   => $project,
+                // (2026-11-27, Andrew) Production status column — hiwalay sa Stage.
+                // Dito makikita kung DISPATCH o UNPAID ang tag ng order.
+                'prod_status' => $s->production_stage ?: (strtoupper((string) ($s->kanban_status ?? '')) ?: '—'),
                 'stage'     => $s->production_stage ?: ($s->kanban_status ?? ''),
                 'total'     => $total,
                 'pending'   => $pending,
@@ -6406,6 +7042,7 @@ $services = json_decode($sale->services, true);
             $running['pending']  += $pending;
             $running['verified'] += $verified;
             $running['unpaid']   += $unpaid;
+            $running['pieces']   += $pieces;
         }
 
         // Sa "all" scope: ipakita lang ang may balanse (potential collectibles) by default,
@@ -6417,8 +7054,9 @@ $services = json_decode($sale->services, true);
         // Per-agent grouping (alphabetical), at per-agent subtotals.
         $groups = [];
         foreach (collect($rows)->groupBy('agent')->sortKeys() as $agent => $rowsOfAgent) {
-            $sub = ['total' => 0.0, 'pending' => 0.0, 'verified' => 0.0, 'unpaid' => 0.0];
+            $sub = ['total' => 0.0, 'pending' => 0.0, 'verified' => 0.0, 'unpaid' => 0.0, 'pieces' => 0];
             foreach ($rowsOfAgent as $r) {
+                $sub['pieces']   += (int) ($r['pieces'] ?? 0);
                 $sub['total']    += $r['total'];
                 $sub['pending']  += $r['pending'];
                 $sub['verified'] += $r['verified'];
@@ -6431,7 +7069,9 @@ $services = json_decode($sale->services, true);
         $lines = [];
         $lines[] = $scope === 'all'
             ? '💳 PENDING PAYMENT — LAHAT NG MAY BALANSE (potential collectibles)'
-            : '💳 PENDING PAYMENT — DISPATCH orders';
+            : ($scope === 'inprod'
+                ? '💳 PENDING PAYMENT — NASA PRODUCTION PA (HOLD → QA)'
+                : '💳 PENDING PAYMENT — DISPATCH + UNPAID orders');
         $lines[] = 'As of: ' . now()->format('M j, Y g:i A');
         $lines[] = count($rows) . ' order · ' . count($groups) . ' agent';
         $lines[] = '';
@@ -6442,6 +7082,9 @@ $services = json_decode($sale->services, true);
             foreach ($g['rows'] as $r) {
                 $lines[] = '  ' . $r['agent']
                     . ' | ' . $r['number']
+                    . ' | ' . ($r['shop'] ?? '—')
+                    . ' | ' . ($r['prod_status'] ?? '—')
+                    . ' | ' . (int) ($r['pieces'] ?? 0)
                     . ' | Total ₱' . number_format($r['total'], 2)
                     . ' | Pending ₱' . number_format($r['pending'], 2)
                     . ' | Verified ₱' . number_format($r['verified'], 2)
@@ -6466,6 +7109,907 @@ $services = json_decode($sale->services, true);
             'filters'      => $filters,
             'agentOptions' => $agentOptions,
             'stageOptions' => $stageOptions,
+            'shopOptions'  => $shopOptions->unique()->values(),
+        ]);
+    }
+
+    /**
+     * (2026-11-30, Andrew) ADMIN-ONLY TV slideshow ng Production Queue.
+     * 6 o 9 cards kada slide (TV-safe), priority 1-15 muna, tapos susunod na batches.
+     * Read-only — walang DB write; reuses productionQueueList() data.
+     */
+    public function productionQueueSlideshow(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user || !$this->canViewQueueSlideshow($user)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        // (2026-11-30, Andrew) Hierarchy: PRIORITY muna (1-15, tapos susunod na batch),
+        // saka OVERDUE. Hindi kasama ang QA (tapos na ang production doon).
+        // (2026-12-02, Andrew) Warehouse TV = slideshow only. Ang list data ay
+        // internal lang dito; ang page mismo ay naka-block sa canViewQueueListOnly().
+        $isSlideshowOnly = method_exists($user, 'isQueueSlideshowOnly') && $user->isQueueSlideshowOnly();
+        $req = Request::create($request->path(), 'GET', array_merge($request->query(), [
+            'exclude_qa' => 1,
+            'slideshow_only' => $isSlideshowOnly ? 1 : 0,
+        ]));
+        $data = $this->productionQueueList($req)->getData();
+
+        // Flatten: isang card kada service item (kasama ang ADDITIONAL items).
+        $flat = [];
+        foreach ($data['rows'] as $r) {
+            foreach ($r['items'] as $it) {
+                $flat[] = $it + [
+                    'agent' => $r['agent'],
+                    'stage' => $r['stage'],
+                    'due' => $r['due'],
+                    'due_raw' => $r['due_raw'] ?? '',
+                    'priority' => $r['priority'],
+                    'sale' => $r['id'],
+                    'number' => $r['number'],
+                ];
+            }
+        }
+
+        $today = \Carbon\Carbon::today();
+
+        // Due stamp ng bawat card + overdue flag (para sa sorting at badge).
+        foreach ($flat as $i => $c) {
+            $flat[$i]['days_late'] = 0;
+            $raw = (string) ($c['due_raw'] ?? '');
+            if ($raw !== '') {
+                $d = \Carbon\Carbon::parse($raw)->startOfDay();
+                $diff = $today->diffInDays($d, false);
+                $flat[$i]['days_late'] = $diff < 0 ? abs((int) $diff) : 0;
+            }
+        }
+
+        $isOverdue = function ($c) {
+            return !empty($c['days_late']) && $c['days_late'] > 0;
+        };
+
+        $withPrio = array_values(array_filter($flat, function ($c) {
+            return !empty($c['priority']);
+        }));
+        $noPrio = array_values(array_filter($flat, function ($c) {
+            return empty($c['priority']);
+        }));
+
+        $batchKeys = array_values(array_unique(array_map(function ($c) {
+            return (int) $c['priority'];
+        }, $withPrio)));
+        sort($batchKeys);
+
+        $byOverdue = function ($a, $b) {
+            return ($b['days_late'] ?? 0) <=> ($a['days_late'] ?? 0);
+        };
+
+        // (1) Priority batches: 1, 2, 3 ... hanggang 15 (mga batch na may laman lang),
+        //     bawat batch naka-overdue-first.
+        $cards = [];
+        foreach ($batchKeys as $k) {
+            $batch = array_values(array_filter($withPrio, function ($c) use ($k) {
+                return (int) $c['priority'] === $k;
+            }));
+            usort($batch, $byOverdue);
+            $cards = array_merge($cards, $batch);
+        }
+
+        // (2) Walang priority: OVERDUE muna (pinakamatagal na late sa taas), tapos
+        //     ang hindi pa late ayon sa lakas ng "malapit nang ma-late".
+        // (2026-11-30, Andrew) Huwag lahat — TOP 15 lang sa overdue, at TOP 15 lang
+        // din sa hindi pa late. Kapag may bagong overdue, awtomatikong pumapasok sila.
+        $TOP_N = 15;
+
+        $od = array_values(array_filter($noPrio, $isOverdue));
+        $notOd = array_values(array_filter($noPrio, function ($c) use ($isOverdue) {
+            return !$isOverdue($c);
+        }));
+        usort($od, $byOverdue);
+        usort($notOd, function ($a, $b) {
+            return ($b['days_late'] ?? 0) <=> ($a['days_late'] ?? 0);
+        });
+        $od = array_slice($od, 0, $TOP_N);
+        $notOd = array_slice($notOd, 0, $TOP_N);
+        $cards = array_merge($cards, $od, $notOd);
+
+        // (2026-11-30, Andrew) 5, 6, o 9 cards kada slide.
+        $perSlide = (int) $request->input('per', 6);
+        if (!in_array($perSlide, [5, 6, 9], true)) {
+            $perSlide = 6;
+        }
+        // (2026-11-30, Andrew) 7 seconds ang default na palit.
+        $seconds = (int) $request->input('sec', 7);
+        if ($seconds < 3 || $seconds > 120) {
+            $seconds = 7;
+        }
+
+        $slides = array_chunk($cards, $perSlide);
+
+        // (2026-12-03, Andrew) Admin note — lalabas bilang HULING slide, hindi kasama sa
+        // card count/sorting ng production. Read-only sa TV; ang pagsulat ay hiwalay.
+        $queueNotes = [];
+        $queueNoteRows = [];
+        try {
+            $rows = \Illuminate\Support\Facades\DB::table('production_queue_notes')
+                ->where('is_active', 1)
+                ->orderBy('id')
+                ->limit(5)
+                ->get(['id', 'body']);
+            foreach ($rows as $r) {
+                // (2026-12-03, Andrew) Huwag durugin ang line breaks — binabasa ito
+                // ng TV at dapat may blankong linya kung may Enter ang admin.
+                $txt = trim((string) $r->body);
+                $txt = preg_replace('/[\t ]+/u', ' ', $txt);
+                $txt = preg_replace('/\n{3,}/u', "\n\n", $txt);
+                if ($txt === '') {
+                    continue;
+                }
+                $queueNoteRows[] = ['id' => (int) $r->id, 'body' => $txt];
+                $queueNotes[] = $txt;
+            }
+        } catch (\Throwable $e) {
+            $queueNotes = [];
+            $queueNoteRows = [];
+        }
+
+        return view('production.queue-slideshow', [
+            'queueNotes' => $queueNotes,
+            'queueNoteRows' => $queueNoteRows,
+            'slides' => $slides,
+            'perSlide' => $perSlide,
+            'seconds' => $seconds,
+            'cardCount' => count($cards),
+            'prioCount' => count($withPrio),
+            'overdueCount' => count(array_filter($cards, $isOverdue)),
+            // (2026-11-30, Andrew) Signature para sa LIVE sync: kapag nagbago ang
+            // production tagging / priority / due / items, iba na ito -> magre-reload
+            // ang TV page. Read-only; walang DB write.
+            'slidesSig' => md5(collect($cards)->map(function ($c) {
+                return ($c['sale'] ?? '') . '|' . ($c['stage'] ?? '') . '|' . ($c['priority'] ?? '')
+                    . '|' . ($c['due'] ?? '') . '|' . ($c['qty'] ?? '') . '|' . ($c['fabric'] ?? '')
+                    . '|' . ($c['project'] ?? '') . '|' . ($c['agent'] ?? '');
+            })->implode('~')),
+            'topN' => $TOP_N,
+            'generatedAt' => now(),
+        ]);
+    }
+
+    /**
+     * (2026-12-03, Andrew) Admin-only: mag-save ng note na lumalabas sa TV slideshow.
+     * Kapag blangko, patayin na lang ang lahat ng aktibong note (clear).
+     */
+    public function productionQueueSlideshowNoteSave(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user || !method_exists($user, 'isAdmin') || !$user->isAdmin()) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        // (2026-12-03, Andrew) Panatilihin ang Enter/blankong linya ng admin.
+        $body = (string) $request->input('body', '');
+        $body = str_replace(["\r\n", "\r"], "\n", $body);
+        $body = preg_replace('/[\t ]+/u', ' ', $body);
+        $body = preg_replace('/\n{3,}/u', "\n\n", $body);
+        $body = trim($body);
+        $noteId = (int) $request->input('note_id', 0);
+        if (mb_strlen($body) > 600) {
+            $body = mb_substr($body, 0, 600);
+        }
+
+        try {
+            $tbl = \Illuminate\Support\Facades\DB::table('production_queue_notes');
+
+            if ($noteId > 0) {
+                // (2026-12-03, Andrew) I-edit ang umiiral na note. Blangko = burahin.
+                if ($body === '') {
+                    $tbl->where('id', $noteId)->delete();
+                    $msg = 'Nabura ang note.';
+                } else {
+                    $tbl->where('id', $noteId)->update(['body' => $body, 'updated_at' => now()]);
+                    $msg = 'Na-update ang note.';
+                }
+            } elseif ($body !== '') {
+                // Bagong note — idagdag, hindi palitan ang meron na.
+                $count = $tbl->where('is_active', 1)->count();
+                if ($count >= 5) {
+                    return response()->json(['ok' => false, 'message' => 'Hanggang 5 notes lang para hindi mapuno ang TV.'], 422);
+                }
+                $tbl->insert([
+                    'body' => $body,
+                    'created_by' => $user->id,
+                    'is_active' => 1,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $msg = 'Naidagdag ang note. Lalabas ito bilang slide sa TV.';
+            } else {
+                $msg = 'Walang binago (blangko).';
+            }
+        } catch (\Throwable $e) {
+            return response()->json(['ok' => false, 'message' => 'Hindi na-save: ' . $e->getMessage()], 500);
+        }
+
+        return response()->json(['ok' => true, 'message' => $msg, 'note' => $body]);
+    }
+
+    /**
+     * (2026-12-08, Andrew) REPLACEMENT APPROVALS — read-only queue para kay CEO.
+     * Makikita lahat ng replacement request (pending / approved / rejected),
+     * kasama kung SINO ang nag-submit at kailan. Walang ginagalaw na data;
+     * approve/reject ay nasa sale page pa rin (hindi duplikado dito).
+     */
+    public function replacementApprovals(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user || !$user->isAdmin()) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $filter = trim((string) $request->input('filter', 'pending')); // pending | approved | rejected | all
+        $q = trim((string) $request->input('q', ''));
+
+        $query = \DB::table('prototype_sales')
+            ->whereNotNull('replacement_status')
+            ->where('replacement_status', '!=', 'none');
+
+        if ($filter === 'pending') {
+            $query->where('replacement_status', 'pending');
+        } elseif ($filter === 'approved') {
+            $query->where('replacement_status', 'approved');
+        } elseif ($filter === 'rejected') {
+            $query->where('replacement_status', 'rejected');
+        }
+        if ($q !== '') {
+            $like = '%' . $q . '%';
+            $query->where(function ($w) use ($like) {
+                $w->where('sales_number', 'like', $like)
+                  ->orWhere('customer_name', 'like', $like)
+                  ->orWhere('replacement_sales_number', 'like', $like)
+                  ->orWhere('replacement_damage_report_no', 'like', $like);
+            });
+        }
+
+        $sales = $query->orderByDesc('replacement_requested_at')->orderByDesc('id')->get();
+
+        // Pangalan ng mga tao (isang query lang, hindi per row).
+        $userIds = $sales->pluck('replacement_requested_by')
+            ->merge($sales->pluck('replacement_approved_by'))
+            ->filter()->unique()->values()->all();
+        $names = $userIds ? \DB::table('users')->whereIn('id', $userIds)->pluck('name', 'id') : collect();
+
+        $rows = [];
+        foreach ($sales as $s) {
+            $rows[] = [
+                'id'         => $s->id,
+                'number'     => $s->sales_number,
+                'customer'   => $s->customer_name,
+                'project'    => $this->projectLabelForSale($s),
+                'shop'       => $this->shopLabelForSale($s),
+                'stage'      => $s->production_stage ?: ($s->kanban_status ?? '—'),
+                'agent'      => $s->sales_agent_name ?: '—',
+                'status'     => $s->replacement_status,
+                'req_by'     => $names[$s->replacement_requested_by] ?? ('User #' . ($s->replacement_requested_by ?: '—')),
+                'req_at'     => $s->replacement_requested_at,
+                'ok_by'      => $s->replacement_approved_by ? ($names[$s->replacement_approved_by] ?? ('User #' . $s->replacement_approved_by)) : null,
+                'ok_at'      => $s->replacement_approved_at,
+                'rej_at'     => $s->replacement_rejected_at,
+                'rej_reason' => $s->replacement_reject_reason,
+                'ref_sale'   => $s->replacement_sales_number,
+                'ref_dmg'    => $s->replacement_damage_report_no,
+                'pending_days' => $s->replacement_requested_at
+                    ? (int) \Carbon\Carbon::parse($s->replacement_requested_at)->diffInDays(now())
+                    : null,
+            ];
+        }
+
+        // Counts para sa tabs
+        $counts = [
+            'pending'  => \DB::table('prototype_sales')->where('replacement_status', 'pending')->count(),
+            'approved' => \DB::table('prototype_sales')->where('replacement_status', 'approved')->count(),
+            'rejected' => \DB::table('prototype_sales')->where('replacement_status', 'rejected')->count(),
+            'all'      => \DB::table('prototype_sales')->whereNotNull('replacement_status')->where('replacement_status', '!=', 'none')->count(),
+        ];
+
+        return view('sales.prototype.replacement-approvals', [
+            'rows'   => $rows,
+            'counts' => $counts,
+            'filter' => $filter,
+            'q'      => $q,
+        ]);
+    }
+
+    /**
+     * (2026-11-30, Andrew) MP4 slide video — i-save sa USB at i-play sa TV/player.
+     * Admin-only, display only (walang DB write).
+     */
+    public function productionQueueSlideshowVideo(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user || !$this->canViewQueueListOnly($user)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $per = (int) $request->input('per', 9);
+        if (!in_array($per, [5, 6, 9], true)) {
+            $per = 9;
+        }
+        $sec = (int) $request->input('sec', 7);
+        if ($sec < 3 || $sec > 120) {
+            $sec = 7;
+        }
+
+        $data = $this->productionQueueSlideshow(Request::create($request->path(), 'GET', [
+            'per' => $per,
+            'sec' => $sec,
+        ]))->getData();
+
+        // (2026-12-02, Andrew) Ang Warehouse TV account ay slideshow lang — walang MP4.
+        if (method_exists($user, 'isQueueSlideshowOnly') && $user->isQueueSlideshowOnly()) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $renderer = new \App\Support\ProductionQueueVideo();
+        try {
+            $file = $renderer->render($data['slides'], $per, $sec);
+        } catch (\Throwable $e) {
+            $renderer->cleanup();
+            \Log::error('productionQueueSlideshowVideo failed for user ' . $user->id . ': ' . $e->getMessage());
+            abort(500, 'Hindi magawa ang MP4 ngayon. Nai-report na sa admin.');
+        }
+        $renderer->cleanup();
+
+        $name = 'production-queue-' . $per . 'up-' . now()->format('Ymd-Hi') . '.mp4';
+
+        return response()->download($file, $name, [
+            'Content-Type' => 'video/mp4',
+        ])->deleteFileAfterSend(true);
+    }
+
+    /**
+     * (2026-11-30, Andrew) Mabilisang "may nagbago ba?" endpoint para sa TV page.
+     * Signature lang ang ibinabalik — walang data leak, read-only.
+     */
+    public function productionQueueSlideshowData(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user || !$this->canViewQueueSlideshow($user)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        // (2026-12-03, Andrew) Slideshow-only (Warehouse TV) ay walang Queue List access,
+        // kaya hayaang pumasok nang internal para hindi 403 ang LIVE sync niya.
+        $isSlideshowOnly = method_exists($user, 'isQueueSlideshowOnly') && $user->isQueueSlideshowOnly();
+        $data = $this->productionQueueSlideshow(Request::create($request->path(), 'GET', [
+            'per' => $request->input('per', 9),
+            'sec' => $request->input('sec', 15),
+            'slideshow_only' => $isSlideshowOnly ? 1 : 0,
+        ]))->getData();
+
+        // (2026-12-03, Andrew) Kasama na sa sig ang ADMIN NOTE, para kapag may
+        // dinagdag/binago sa notes, awtomatikong nagre-refresh ang TV — walang manual.
+        $noteSig = '';
+        try {
+            $noteSig = (string) (\Illuminate\Support\Facades\DB::table('production_queue_notes')
+                ->where('is_active', 1)
+                ->orderByDesc('id')
+                ->value('body') ?? '');
+        } catch (\Throwable $e) {
+            $noteSig = '';
+        }
+
+        return response()->json([
+            'sig' => md5(((string) ($data['slidesSig'] ?? '')) . '|note|' . trim($noteSig)),
+            'cards' => $data['cardCount'] ?? 0,
+            'late' => $data['overdueCount'] ?? 0,
+            'at' => now()->toIso8601String(),
+        ]);
+    }
+
+    /**
+     * (2026-11-30, Andrew) Offline na kopya ng TV slideshow — isang HTML file lang,
+     * walang internet o login, para i-play sa TV via USB. Admin-only.
+     * Display only; walang DB write.
+     */
+    public function productionQueueSlideshowOffline(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user || !$this->canViewQueueListOnly($user)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $data = $this->productionQueueSlideshow($request)->getData();
+        $cards = [];
+        foreach ($data['slides'] as $slide) {
+            foreach ($slide as $c) {
+                $cards[] = $c;
+            }
+        }
+
+        // Base64 embed ng larawan para gumana kahit walang internet sa TV (USB).
+        $publicRoot = public_path();
+        $embedded = 0;
+        $missing = 0;
+        foreach ($cards as $i => $c) {
+            $src = (string) ($c['mockup'] ?? '');
+            $dataUri = '';
+            if ($src !== '') {
+                $path = null;
+                if (str_starts_with($src, '/')) {
+                    $path = $publicRoot . $src;
+                }
+                if ($path && is_file($path)) {
+                    // (2026-11-30) I-resize muna sa max 1200px / JPEG q80 bago i-embed —
+                    // 108 mockups x ~500KB = 62MB ang raw; dito bumababa sa ilang MB lang,
+                    // kaya kayang i-play sa TV mula sa USB.
+                    $bin = null;
+                    if (function_exists('imagecreatefromstring') && function_exists('imagejpeg')) {
+                        $raw = @file_get_contents($path);
+                        if ($raw !== false) {
+                            $img = @imagecreatefromstring($raw);
+                            if ($img !== false) {
+                                $w = imagesx($img);
+                                $h = imagesy($img);
+                                $max = 1200;
+                                if ($w > $max || $h > $max) {
+                                    $sc = min($max / max($w, 1), $max / max($h, 1));
+                                    $nw = max(1, (int) round($w * $sc));
+                                    $nh = max(1, (int) round($h * $sc));
+                                    $dst = imagecreatetruecolor($nw, $nh);
+                                    imagefill($dst, 0, 0, imagecolorallocate($dst, 255, 255, 255));
+                                    imagecopyresampled($dst, $img, 0, 0, 0, 0, $nw, $nh, $w, $h);
+                                    imagedestroy($img);
+                                    $img = $dst;
+                                }
+                                ob_start();
+                                imagejpeg($img, null, 80);
+                                $bin = ob_get_clean();
+                                imagedestroy($img);
+                            }
+                        }
+                    }
+                    if ($bin === null) {
+                        // Fallback (walang GD): gamitin ang orihinal.
+                        $bin = @file_get_contents($path);
+                    }
+                    if ($bin !== false && $bin !== null && $bin !== '') {
+                        $dataUri = 'data:image/jpeg;base64,' . base64_encode($bin);
+                        $embedded++;
+                    }
+                }
+            }
+            if ($dataUri === '') {
+                $missing++;
+            }
+            $cards[$i]['mockup_inline'] = $dataUri;
+        }
+
+        $html = view('production.queue-slideshow-offline', [
+            'cards' => $cards,
+            'perSlide' => $data['perSlide'],
+            'seconds' => $data['seconds'],
+            'generatedAt' => now(),
+            'cardCount' => count($cards),
+            'overdueCount' => $data['overdueCount'],
+            'embedded' => $embedded,
+            'missing' => $missing,
+        ])->render();
+
+        $name = 'production-queue-' . now()->format('Ymd-Hi') . '.html';
+
+        return response($html, 200, [
+            'Content-Type' => 'text/html; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="' . $name . '"',
+            'Cache-Control' => 'no-store',
+        ]);
+    }
+
+    /**
+     * (2026-11-30) Safe stringifier para sa mixed data (string | array | null).
+     * Ang services/sublimationForm fields ay minsan array (ex. {"id","name"}), minsan
+     * string — kaya kailangang hindi mag-"Array to string conversion".
+     */
+    private static function ipxText($v, string $fallback = ''): string
+    {
+        if (is_string($v)) {
+            return trim($v);
+        }
+        if (is_array($v)) {
+            foreach (['name', 'label', 'title', 'value', 'text'] as $k) {
+                if (isset($v[$k]) && is_scalar($v[$k])) {
+                    return trim((string) $v[$k]);
+                }
+            }
+            return $fallback;
+        }
+        if (is_scalar($v)) {
+            return trim((string) $v);
+        }
+        return $fallback;
+    }
+
+    /**
+     * (2026-11-30, Andrew) ADMIN-ONLY "Production Queue" — listahan ng mga order na nasa
+     * production (FOR FORMAT -> QA) kasama ang MOCKUP, 1-word project name, at FABRIC.
+     * Read-only; walang DB write at walang binabago sa existing pages/features.
+     */
+    /**
+     * (2026-11-30, Andrew) Sino ang puwedeng makakita ng Production Queue pages.
+     * Admin + dalawang partikular na user (Mark Lorenz - GA, Mary Ann - QA).
+     * Id-based para hindi lumawak ang access sa lahat ng GA/QA.
+     */
+    protected function canViewProductionQueue($user): bool
+    {
+        if (!$user) {
+            return false;
+        }
+        if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
+            return true;
+        }
+        $allowedIds = (array) config('production_queue.allowed_user_ids', [22, 31]);
+        $allowedEmails = (array) config('production_queue.allowed_emails', [
+            'graphicartist2@classapparelph.com',
+            'qaclass1@classapparelph.com',
+        ]);
+
+        if (in_array((int) $user->id, array_map('intval', $allowedIds), true)) {
+            return true;
+        }
+
+        // (2026-12-02, Andrew) Username-based grant (hal. "warehouse") — para kahit
+        // ibang account id, mananatiling tama ang access.
+        $allowedUsernames = (array) config('production_queue.allowed_usernames', []);
+        if (!empty($user->username)
+            && in_array(strtolower((string) $user->username), array_map('strtolower', $allowedUsernames), true)) {
+            return true;
+        }
+
+        return in_array(strtolower((string) $user->email), array_map('strtolower', $allowedEmails), true);
+    }
+
+    /**
+     * (2026-12-02, Andrew) Ang Warehouse TV account ay SLIDESHOW viewer lang —
+     * walang list view, walang MP4 download. Read-only pa rin; walang DB write.
+     */
+    /**
+     * (2026-12-02, Andrew) Warehouse TV = slideshow lang.
+     * Bawal ang Queue List, MP4, at HTML download.
+     */
+    protected function canViewQueueListOnly($user): bool
+    {
+        if (!$user) {
+            return false;
+        }
+
+        // (2026-12-03, Andrew) Slideshow-only accounts (Warehouse TV) get the
+        // read-only Queue List page too. Walang download/video links doon, kaya safe.
+        return $this->canViewProductionQueue($user);
+    }
+
+    /**
+     * Slideshow-only accounts (Warehouse TV) — pasok lang sa slideshow.
+     */
+    protected function canViewQueueSlideshow($user): bool
+    {
+        return $this->canViewProductionQueue($user);
+    }
+
+    public function productionQueueList(Request $request)
+    {
+        $user = auth()->user();
+        // (2026-11-30, Andrew) Admin + ang dalawang in-approve na user lang ang puwede:
+        // Mark Lorenz (GA) at Mary Ann (QA). Read-only page, walang binabago.
+        // (2026-12-02) Exception: internal call mula sa slideshow para sa
+        // slideshow-only accounts (Warehouse TV) — data lang, hindi page.
+        $isInternalSlideshow = $request->boolean('slideshow_only');
+        if ($isInternalSlideshow) {
+            if (!$user || !$this->canViewQueueSlideshow($user)) {
+                abort(403, 'Unauthorized access.');
+            }
+        } elseif (!$user || !$this->canViewQueueListOnly($user)) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $stages = ['FOR FORMAT', 'PRINTING', 'PRESSING', 'CUTTING', 'SEWING', 'QA'];
+
+        // (2026-11-30, Andrew) Puwedeng iwanan ang QA sa labas — para sa slideshow
+        // "hindi pa tapos" lang ang ipinapakita.
+        if ($request->boolean('exclude_qa')) {
+            $stages = array_values(array_diff($stages, ['QA']));
+        }
+
+        // (2026-11-30, Andrew) CLASS lang — huwag isama ang iPrint / Consol orders
+        // (department_id 4 = Class). Para klaseng order lang ang laman ng TV.
+        $sales = \App\Models\PrototypeSale::query()
+            ->whereNull('archived_at')
+            ->where('department_id', 4)
+            ->whereIn('production_stage', $stages)
+            ->orderByRaw('CASE WHEN priority IS NULL THEN 2 ELSE 1 END')
+            ->orderBy('priority')
+            ->orderByRaw('COALESCE(rescheduled_date, estimated_completion_date, needed_by) IS NULL')
+            ->orderByRaw('COALESCE(rescheduled_date, estimated_completion_date, needed_by) ASC')
+            ->orderBy('id')
+            ->get(['id', 'sales_number', 'customer_name', 'services', 'production_stage',
+                   'sales_agent_name', 'sales_agent_id', 'priority', 'mockup_images',
+                   'estimated_completion_date', 'rescheduled_date', 'needed_by']);
+
+        $rows = [];
+        foreach ($sales as $s) {
+            $svc = is_array($s->services) ? $s->services : (json_decode((string) $s->services, true) ?: []);
+            $items = [];
+            foreach ((array) $svc as $it) {
+                if (!is_array($it)) {
+                    continue;
+                }
+                $sf = $it['sublimationForm'] ?? null;
+                $sf = is_array($sf) ? $sf : [];
+
+                // Main mockup: sariling mockup -> first item mockup -> sale mockup_images.
+                $mock = $sf['mockupUrl'] ?? ($sf['mockup'] ?? ($it['mockup'] ?? null));
+                $fabric = $sf['fabric']['name'] ?? ($it['fabric']['name'] ?? '');
+                $garment = $sf['garment']['name'] ?? ($it['garment']['name'] ?? '');
+                $projectRaw = $sf['projectName'] ?? ($it['project_name'] ?? ($it['name'] ?? ''));
+                $desc = $sf['description'] ?? '';
+
+                // (2026-11-30, Andrew) Ang ADDITIONAL item ay hiwalay na card palagi,
+                // kasama ang SARILING mockup at SARILING fabric (iba minsan ang tela).
+                $isAdditional = stripos((string) self::ipxText($projectRaw), 'additional') !== false
+                    || stripos((string) self::ipxText($it['name'] ?? ''), 'additional') !== false;
+
+                // (2026-11-30, Andrew) Kapag "Additional Order - JOANNE" ang projectName,
+                // ang ipapakita ay "Joanne - Additional" (pangalan muna, tapos label).
+                $rawProject = self::ipxText($projectRaw);
+                $projWord = self::ipxFirstName($rawProject) ?: self::ipxFirstName(self::ipxText($s->customer_name));
+                if ($isAdditional) {
+                    $projWord = preg_replace('/^\s*additional\s*order\s*/i', '', $rawProject);
+                    $projWord = trim((string) preg_replace('/^\s*additional\s*[:\-]?\s*/i', '', $projWord));
+                    $projWord = self::ipxFirstName($projWord) ?: ($projWord !== '' ? $projWord : '');
+                    if ($projWord === '') {
+                        $projWord = self::ipxFirstName(self::ipxText($s->customer_name));
+                    }
+                    $projWord = trim($projWord . ' - Additional');
+                } elseif (preg_match('/^\s*reprocess\s*order/i', $rawProject)) {
+                    // (2026-11-30, Andrew) "Reprocess Order - NKTIEA" -> "Nktiea - Reprocess"
+                    $rp = trim((string) preg_replace('/^\s*reprocess\s*order\s*[:\-]?\s*/i', '', $rawProject));
+                    $rp = self::ipxFirstName($rp) ?: $rp;
+                    if ($rp === '') { $rp = self::ipxFirstName(self::ipxText($s->customer_name)); }
+                    $projWord = trim($rp . ' - Reprocess');
+                }
+
+                $items[] = [
+                    'is_additional' => $isAdditional,
+                    'project' => $projWord,
+                    'fabric' => self::ipxText($fabric),
+                    'garment' => self::ipxText($garment),
+                    'desc' => self::ipxText($desc),
+                    // (2026-11-30) May mockup value na filename lang (walang /storage o
+                    // http) — hindi nagre-render; ituring na walang mockup para malinis.
+                    'mockup' => (function ($m) {
+                        $m = trim($m);
+                        if ($m === '' || str_starts_with($m, 'data:')) {
+                            return '';
+                        }
+                        if (str_starts_with($m, 'http') || str_starts_with($m, '/')) {
+                            return $m;
+                        }
+                        return '';
+                    })(self::ipxText($mock)),
+                    'qty' => (int) ($it['quantity'] ?? ($it['totalQty'] ?? 0)),
+                ];
+            }
+
+            // Backfill: kung walang sariling mockup ang MAIN item, gamitin ang main
+            // mockup ng SALE (mockup_images) — huwag ang mockup ng additional item.
+            if (!empty($items)) {
+                $saleMocks = is_array($s->mockup_images) ? $s->mockup_images : (json_decode((string) $s->mockup_images, true) ?: []);
+                $mainSaleMock = '';
+                foreach ((array) $saleMocks as $mi) {
+                    if (is_array($mi)) {
+                        $u = self::ipxText($mi['url'] ?? '');
+                        if ($u !== '' && (!empty($mi['is_main']) || $mainSaleMock === '')) {
+                            $mainSaleMock = $u;
+                            if (!empty($mi['is_main'])) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                foreach ($items as $idx => $row) {
+                    if ($row['mockup'] === '' && empty($row['is_additional']) && $mainSaleMock !== '') {
+                        $items[$idx]['mockup'] = $mainSaleMock;
+                    }
+                }
+            }
+
+            if (empty($items)) {
+                // Walang services item — isang row pa rin, walang mockup/fabric.
+                $items[] = [
+                    'project' => self::ipxFirstName(self::ipxText($s->customer_name)) ?: ('Sale ' . $s->id),
+                    'fabric' => '', 'garment' => '', 'desc' => '', 'mockup' => '', 'qty' => 0,
+                ];
+            }
+
+            $dueDate = $s->rescheduled_date ?: ($s->estimated_completion_date ?: $s->needed_by);
+            $rows[] = [
+                'id' => $s->id,
+                'number' => $s->sales_number,
+                'stage' => (string) $s->production_stage,
+                'agent' => self::ipxFirstName(self::ipxText($s->sales_agent_name)) ?: ($s->sales_agent_id ? 'Agent ' . $s->sales_agent_id : '—'),
+                'priority' => $s->priority,
+                'due' => $dueDate ? \Carbon\Carbon::parse($dueDate)->format('M j') : '',
+                'due_raw' => $dueDate ? \Carbon\Carbon::parse($dueDate)->toDateString() : '',
+                'items' => $items,
+            ];
+        }
+
+        $withMock = 0;
+        $totalItems = 0;
+        foreach ($rows as $r) {
+            foreach ($r['items'] as $it) {
+                $totalItems++;
+                if ($it['mockup'] !== '') {
+                    $withMock++;
+                }
+            }
+        }
+
+        return view('production.queue-list', [
+            'rows' => $rows,
+            'stages' => $stages,
+            'orderCount' => count($rows),
+            'itemCount' => $totalItems,
+            'withMockup' => $withMock,
+            'generatedAt' => now(),
+        ]);
+    }
+
+    /**
+     * (2026-11-28, Andrew) "First name" ng project/agent para sa text list.
+     * Hinahati sa : - | ( ) / at kinukuha ang pinakaunang makabuluhang salita.
+     */
+    private static function ipxFirstName(?string $raw): string
+    {
+        $raw = trim((string) $raw);
+        if ($raw === '') {
+            return '';
+        }
+        // Alisin ang common prefix ("FS:", "PROJECT:", atbp.)
+        $raw = preg_replace('/^\s*(?:fs|project|proj)\s*[:\-]\s*/i', '', $raw);
+        $parts = preg_split('/[\s:\-\|\/(),\.]+/u', $raw, -1, PREG_SPLIT_NO_EMPTY);
+        // Laktawan ang mga purong numero / walang saysay na token
+        foreach ((array) $parts as $tok) {
+            if (preg_match('/[A-Za-z]/', $tok)) {
+                return ucfirst(mb_strtolower(rtrim($tok, '.')));
+            }
+        }
+        return $raw;
+    }
+
+    /**
+     * (2026-11-28, Andrew) Read-only text list ng mga order na nasa production pa
+     * (FOR FORMAT → QA), format: "1. Project Name - <pcs> piraso - Agent".
+     * ADMIN-ONLY — hindi ito lumalabas sa ibang account.
+     * Walang DB write, at hindi ginalaw ang list()/filter logic.
+     */
+    public function inProductionList(Request $request)
+    {
+        // Sariling gate lang: admin (Andrew). 403 sa lahat ng iba.
+        $user = auth()->user();
+        if (!$user || !$user->isAdmin()) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        $stages = ['FOR FORMAT', 'PRINTING', 'PRESSING', 'CUTTING', 'SEWING', 'QA'];
+
+        $sales = \App\Models\PrototypeSale::query()
+            ->whereNull('archived_at')
+            ->whereIn('production_stage', $stages)
+            // (2026-11-28, Andrew) Priority 1 -> 15 muna, tapos due date (pinakamaaga
+            // sa taas). Ang walang priority ay nasa dulo ng priority grouping.
+            ->orderByRaw('CASE WHEN priority IS NULL THEN 2 ELSE 1 END')
+            ->orderBy('priority')
+            ->orderByRaw('COALESCE(rescheduled_date, estimated_completion_date, needed_by) IS NULL')
+            ->orderByRaw('COALESCE(rescheduled_date, estimated_completion_date, needed_by) ASC')
+            ->orderBy('id')
+            ->get(['id', 'sales_number', 'customer_name', 'services', 'customer_notes',
+                   'internal_notes', 'production_stage', 'sales_agent_name', 'sales_agent_id',
+                   'department_id', 'priority', 'estimated_completion_date', 'rescheduled_date',
+                   'needed_by']);
+
+        $rows = [];
+        $perStage = [];
+        $totalPcs = 0;
+        foreach ($sales as $s) {
+            // Piraso: suma ng quantity sa services (array o JSON string, walang crash).
+            $svc = is_array($s->services) ? $s->services : json_decode((string) $s->services, true);
+            $pcs = 0;
+            if (is_array($svc)) {
+                foreach ($svc as $it) {
+                    if (is_array($it)) {
+                        $pcs += (int) ($it['quantity'] ?? 1);
+                    }
+                }
+            }
+
+            // Project name: unang item ng services -> sublimationForm.projectName -> customer.
+            $project = '';
+            if (is_array($svc) && isset($svc[0]) && is_array($svc[0])) {
+                $project = trim((string) ($svc[0]['name'] ?? ''));
+            }
+            if ($project === '') {
+                // Fallback: may sale na walang pangalan sa services — hanapin ang
+                // "Project:" na nakasulat sa customer_notes / internal_notes.
+                foreach ([(string) $s->customer_notes, (string) $s->internal_notes] as $blob) {
+                    if ($blob !== '' && preg_match('/project\s*(?:name)?\s*[:\-]\s*([^\r\n|]+)/i', $blob, $mm)) {
+                        $project = trim($mm[1]);
+                        if ($project !== '') { break; }
+                    }
+                }
+            }
+            if ($project === '') {
+                $project = trim((string) ($s->customer_name ?? '')) ?: ('Sale #' . $s->id);
+            }
+
+            $agent = trim((string) ($s->sales_agent_name ?? ''));
+            if ($agent === '') {
+                $agent = $s->sales_agent_id ? ('Agent #' . $s->sales_agent_id) : '—';
+            }
+
+            // (2026-11-28, Andrew) First name lang ng project at ng agent.
+            $project = self::ipxFirstName($project);
+            $agent = self::ipxFirstName($agent);
+
+            $dueDate = $s->rescheduled_date ?: ($s->estimated_completion_date ?: $s->needed_by);
+            $dueLabel = '';
+            $daysLeft = null;
+            if ($dueDate) {
+                $d = \Carbon\Carbon::parse($dueDate)->startOfDay();
+                $dueLabel = $d->format('M j');
+                $daysLeft = (int) \Carbon\Carbon::today()->diffInDays($d, false);
+            }
+
+            $stage = (string) $s->production_stage;
+            $perStage[$stage] = ($perStage[$stage] ?? 0) + 1;
+            $totalPcs += $pcs;
+
+            $rows[] = [
+                'id' => $s->id,
+                'number' => $s->sales_number,
+                'project' => $project,
+                'pcs' => $pcs,
+                'agent' => $agent,
+                'stage' => $stage,
+                'priority' => $s->priority,
+                'due' => $dueLabel,
+                'days_left' => $daysLeft,
+            ];
+        }
+
+        // Text list — eksaktong format na hinihingi: "1. Project - <pcs> piraso - Agent"
+        $lines = [];
+        $n = 0;
+        foreach ($rows as $r) {
+            $n++;
+            $dueTxt = '';
+            if ($r['due'] !== '') {
+                $dl = $r['days_left'];
+                $dueTxt = ' - ' . $r['due'] . ' ('
+                    . ($dl === null ? '' : ($dl < 0 ? abs($dl) . 'd late' : ($dl === 0 ? 'today' : $dl . 'd')))
+                    . ')';
+            }
+            $lines[] = $n . '. ' . $r['project'] . ' - ' . $r['pcs'] . ' piraso - ' . $r['agent'] . $dueTxt;
+        }
+        $text = implode("\n", $lines);
+
+        return view('sales.prototype.in-production-list', [
+            'rows' => $rows,
+            'text' => $text,
+            'orderCount' => count($rows),
+            'totalPcs' => $totalPcs,
+            'perStage' => $perStage,
+            'stages' => $stages,
+            'generatedAt' => now(),
         ]);
     }
 
@@ -6493,25 +8037,56 @@ $services = json_decode($sale->services, true);
 
         // Production stage tags → kanban status mapping (Production Status dropdown)
         $prodStageMap = [
+            // Bagong stage list (Andrew 2026-11-08) — grouped sa ilalim ng kanban column
+            'HOLD'              => 'new',
+            'STOCK PREPARATION' => 'new',
+            'STOCK LACKING'     => 'new',
+            'SAMPLE PRINT MUNA' => 'sample_approval',
+            'FOR APPROVAL'      => 'sample_approval',
+            'FOR FORMAT'        => 'design',
+            'PRINTING'          => 'design',
+            'PRESSING'          => 'production',
+            'QA'                => 'quality_check',
+            'DISPATCH'          => 'ready_for_delivery',
+            'UNPAID'            => 'delivered',
+            'DONE'              => 'completed',
+            // Legacy stages — dati nang naka-tag ang mga sale, valid pa rin (hidden sa dropdown)
             'FOR SAMPLE'   => 'sample_approval',
-            'FOR APPROVAL' => 'sample_approval',
-            'FOR FORMAT'   => 'design',
-            'PRINTING'     => 'design',
-            'PRESSING'     => 'production',
             'CUTTING'      => 'production',
             'SEWING'       => 'production',
-            'QA'           => 'quality_check',
-            'HOLD'         => 'new',
-            'DISPATCH'     => 'ready_for_delivery',
-            'UNPAID'       => 'delivered',
-            'DONE'         => 'completed',
             'SUBCON'       => 'production',
         ];
+
+        // Dropdown grouping: kanban column → mga stage sa ilalim nito.
+        $stageGroups = [
+            ['label' => 'New',               'status' => 'new',                'stages' => ['HOLD', 'STOCK PREPARATION', 'STOCK LACKING']],
+            ['label' => 'Sample/Approval',   'status' => 'sample_approval',    'stages' => ['SAMPLE PRINT MUNA', 'FOR APPROVAL']],
+            ['label' => 'Design',            'status' => 'design',             'stages' => ['FOR FORMAT', 'PRINTING']],
+            ['label' => 'Production',        'status' => 'production',         'stages' => ['PRESSING']],
+            ['label' => 'Quality Check',     'status' => 'quality_check',      'stages' => ['QA']],
+            ['label' => 'Ready for Delivery','status' => 'ready_for_delivery', 'stages' => ['DISPATCH']],
+            ['label' => 'Delivered',         'status' => 'delivered',          'stages' => ['UNPAID']],
+            ['label' => 'Completed',         'status' => 'completed',          'stages' => ['DONE']],
+        ];
+        // Dalawang MAGKAIBANG listahan (Andrew 2026-11-08):
+        //  - Class (at iba pang dept) → lumang stage flow
+        //  - iPrint / Consol (dept 1 & 2) → bagong stage list
+        $stageOrderClass = [
+            'FOR SAMPLE', 'FOR APPROVAL', 'FOR FORMAT', 'PRINTING', 'PRESSING',
+            'CUTTING', 'SEWING', 'QA', 'HOLD', 'DISPATCH', 'UNPAID', 'DONE',
+        ];
+        $stageOrderNew = [
+            'HOLD', 'STOCK PREPARATION', 'STOCK LACKING', 'SAMPLE PRINT MUNA',
+            'FOR APPROVAL', 'FOR FORMAT', 'PRINTING', 'PRESSING', 'QA',
+            'DISPATCH', 'UNPAID', 'DONE',
+        ];
+        // Legacy / special — para hindi mawala ang lumang naka-tag na sale sa dropdown
+        $legacyStages = ['FOR SAMPLE', 'CUTTING', 'SEWING'];
 
         // Reverse: kanban status → representative stage (for dropdown display)
         $statusToStage = [
             'new'                => 'HOLD',
-            'sample_approval'    => 'FOR SAMPLE',
+            'sample_approval'    => 'FOR APPROVAL',
             'design'             => 'FOR FORMAT',
             'production'         => 'PRESSING',
             'quality_check'      => 'QA',
@@ -6553,15 +8128,19 @@ $services = json_decode($sale->services, true);
             $this->reindexPriorities();
         }
 
-        // Class Production Manager: Class department only
+        // Department scope (Andrew 2026-11-08):
+        //  - Class manager/QA  → Class lang
+        //  - iPrint / Consol manager (users.department = iPrint|Consol) → sariling dept lang
+        //  - CEO / COO / admin → walang restriction (lahat)
         $user = auth()->user();
-        if ($user && $user->isClassScoped()) {
-            $query->where('department_id', 4);
+        $scopedDeptId = $user ? $user->scopedDepartmentId() : null;
+        if ($scopedDeptId) {
+            $query->where('department_id', $scopedDeptId);
         }
-        
+
         // Non-admin users only see their own sales (admin & COO see everything)
-        // Prod Manager sees ALL Class sales (no agent scoping)
-        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$user->isClassScoped())) {
+        // Prod/Dept managers see ALL sales ng dept nila (no agent scoping)
+        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$scopedDeptId)) {
             $query->where('sales_agent_id', $user ? $user->id : null);
         }
         
@@ -6727,16 +8306,21 @@ $services = json_decode($sale->services, true);
         $usedPrioQuery = \App\Models\PrototypeSale::whereIn("status", ["confirmed", "in_production", "pending", "completed"])
             ->whereNull('deleted_at')
             ->whereNotNull('priority');
-        if ($user && $user->isClassScoped()) {
-            $usedPrioQuery->where('department_id', 4);
+        if ($scopedDeptId) {
+            $usedPrioQuery->where('department_id', $scopedDeptId);
         }
-        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$user->isClassScoped())) {
+        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$scopedDeptId)) {
             $usedPrioQuery->where('sales_agent_id', $user ? $user->id : null);
         }
-        $usedPriorities = $usedPrioQuery->pluck('sales_number', 'priority')->toArray();
+        // PER-DEPARTMENT "Taken" map (Andrew 2026-11-08): bawat dept may sariling Prio 1..15.
+        $usedPrioritiesByDept = [];
+        foreach ($usedPrioQuery->get(['priority', 'sales_number', 'department_id']) as $__pr) {
+            $usedPrioritiesByDept[(int) ($__pr->department_id ?? 0)][(int) $__pr->priority] = $__pr->sales_number;
+        }
+        $usedPriorities = $usedPrioritiesByDept[(int) ($scopedDeptId ?? 0)] ?? [];
         
         // Determine if current user is an agent-type user
-        $isAgent = $user && !$user->isAdmin() && ($user->isSalesAgent() || $user->isSalesRepresentative());
+        $isAgent = $user && !$user->isAdmin() && !$user->isDeptManager() && ($user->isSalesAgent() || $user->isSalesRepresentative());
 
         // Force-insert Prio: Manager (admin/manager/prod_manager) + COO lang ang pwedeng
         // mag-override ng Taken number (mag-shift pababa ng +1 ang iba).
@@ -6749,7 +8333,7 @@ $services = json_decode($sale->services, true);
         $pendingCounts = [];
         $totalPending = 0;
         $pendingChangesList = collect();
-        if ($user && $user->isManager()) {
+        if ($user && ($user->isManager() || $user->isDeptManager())) {
             $saleIds = $sales->pluck('id');
             $pendingRows = \DB::table('prototype_sale_changes')
                 ->where('status', 'pending')
@@ -6805,9 +8389,9 @@ $services = json_decode($sale->services, true);
         $openFeedbackCount = 0;
         if ($user && $user->isManager()) {
             $fbQuery = \App\Models\ProductionFeedback::whereIn('status', ['open', 'acknowledged']);
-            if ($user->isClassScoped()) {
-                $fbQuery->whereHas('sale', function ($q) {
-                    $q->where('department_id', 4);
+            if ($scopedDeptId) {
+                $fbQuery->whereHas('sale', function ($q) use ($scopedDeptId) {
+                    $q->where('department_id', $scopedDeptId);
                 });
             }
             $openFeedbackCount = $fbQuery->count();
@@ -6819,8 +8403,8 @@ $services = json_decode($sale->services, true);
         $delayCount = \App\Models\PrototypeSale::where('is_delayed', 1)
             ->whereNull('delay_review_status')
             ->notDispatched();
-        if ($user && $user->isClassScoped()) {
-            $delayCount->where('department_id', 4);
+        if ($scopedDeptId) {
+            $delayCount->where('department_id', $scopedDeptId);
         }
         $delayCount = $delayCount->count();
 
@@ -6835,8 +8419,8 @@ $services = json_decode($sale->services, true);
                       $w2->whereNull('production_stage')->where('kanban_status', 'new');
                   });
             });
-        if ($user && $user->isClassScoped()) {
-            $holdCountQuery->where('department_id', 4);
+        if ($scopedDeptId) {
+            $holdCountQuery->where('department_id', $scopedDeptId);
         }
         $holdCount = $holdCountQuery->count();
 
@@ -6856,7 +8440,7 @@ $services = json_decode($sale->services, true);
         foreach ($bjChecklists as $chk) {
             $bjSale = \DB::table('prototype_sales')->find($chk->sale_id);
             if (!$bjSale) continue;
-            if ($user && $user->isClassScoped() && (int) $bjSale->department_id !== 4) continue;
+            if ($scopedDeptId && (int) $bjSale->department_id !== $scopedDeptId) continue;
 
             $bjMain = json_decode($chk->ga_notes ?? '', true) ?: [];
             if (is_array($bjMain)) {
@@ -6927,8 +8511,8 @@ $services = json_decode($sale->services, true);
         $fbSlipQuery = \DB::table('freebie_slips')
             ->join('prototype_sales', 'freebie_slips.sale_id', '=', 'prototype_sales.id')
             ->where('freebie_slips.status', 'open');
-        if ($user && $user->isClassScoped()) {
-            $fbSlipQuery->where('prototype_sales.department_id', 4);
+        if ($scopedDeptId) {
+            $fbSlipQuery->where('prototype_sales.department_id', $scopedDeptId);
         }
         $backjobCount += $fbSlipQuery->count();
         // 🎁 Open freebie slips = kasama rin sa DISPATCH lock
@@ -6979,13 +8563,36 @@ $services = json_decode($sale->services, true);
         $agentOptionsQuery = \App\Models\PrototypeSale::whereIn('status', ['confirmed', 'in_production', 'pending', 'completed'])
             ->whereNull('archived_at')
             ->whereNotNull('sales_agent_name');
-        if ($user && $user->isClassScoped()) {
-            $agentOptionsQuery->where('department_id', 4);
+        if ($scopedDeptId) {
+            $agentOptionsQuery->where('department_id', $scopedDeptId);
         }
-        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$user->isClassScoped())) {
+        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$scopedDeptId)) {
             $agentOptionsQuery->where('sales_agent_id', $user ? $user->id : null);
         }
         $agentOptions = $agentOptionsQuery->distinct()->orderBy('sales_agent_name')->pluck('sales_agent_name');
+
+        // (2026-12-09, Andrew) KNITTED CUFFS / COLLAR badges para sa Progress column.
+        // Read-only: binabasa lang ang services[].sublimationForm.specifications.
+        // Isang beses lang kinukuha para sa buong listahan (walang per-row query).
+        $knittedBySale = [];
+        foreach ($sales as $__ks) {
+            $__sv = $__ks->services ?? [];
+            if (is_string($__sv)) { $__sv = json_decode($__sv, true); }
+            if (!is_array($__sv)) { continue; }
+            $__labels = [];
+            foreach ($__sv as $__it) {
+                if (!is_array($__it)) { continue; }
+                $__sp = $__it['sublimationForm']['specifications'] ?? null;
+                if (!is_array($__sp)) { continue; }
+                foreach (['cuffs' => 'KNITTED CUFFS', 'collar' => 'KNITTED COLLAR'] as $__k => $__lbl) {
+                    $__v = strtoupper(trim((string) ($__sp[$__k] ?? '')));
+                    if ($__v !== '' && str_contains($__v, 'KNITTED') && !in_array($__lbl, $__labels, true)) {
+                        $__labels[] = $__lbl;
+                    }
+                }
+            }
+            if ($__labels) { $knittedBySale[$__ks->id] = $__labels; }
+        }
 
         // WH → CLASS delivery schedule — single global set (Andrew 2026-10-22).
         // Visible/editable sa CEO (admin), COO at QA lang.
@@ -7001,13 +8608,15 @@ $services = json_decode($sale->services, true);
             "filters", "agentOptions",
             "departmentLabels", "departmentColors", "isAgent", "canForcePriority",
             "pendingCounts", "totalPending", "pendingChangesList",
-            "lastNotifs", "openFeedbackCount", "usedPriorities",
+            "lastNotifs", "openFeedbackCount", "usedPriorities", "usedPrioritiesByDept",
             "delayCount", "backjobCount", "backjobLockSaleIds", "backjobStatusSaleIds", "backjobBadges", "repeatCustomers", "repeatEmails",
             "pendingApprovals", "fbPendingIds", "fbOpenIds", "fbDoneIds", "freebiePendingCount",
             "priorityMax",
             "prodCheckCounts",
             "holdCount",
-            "canSetWhClass", "whClassSchedule", "whClassNote", "whClassSetBy", "whClassTravel"
+            "canSetWhClass", "whClassSchedule", "whClassNote", "whClassSetBy", "whClassTravel",
+            "stageGroups", "stageOrderClass", "stageOrderNew", "legacyStages", "scopedDeptId",
+            "knittedBySale"
         ));
     }
 
@@ -7474,6 +9083,43 @@ $services = json_decode($sale->services, true);
             return response()->json(['success' => false, 'message' => 'Unauthorized access.'], 403);
         }
 
+        // iPrint / Consol manager (users.department) → sariling department lang (Andrew 2026-11-08)
+        $__u = auth()->user();
+        if ($__u && !$__u->isClassScoped()) {
+            $__allowedDept = $__u->scopedDepartmentId();
+            if ($__allowedDept && (int) $sale->department_id !== $__allowedDept) {
+                return response()->json(['success' => false, 'message' => 'Unauthorized access — sariling department lang ang pwedeng i-tag.'], 403);
+            }
+        }
+
+        // (2026-11-24) STAGE-TAGGING RACE FIX: kung ang sale ay pinindot BAGO mag-render
+        // ang stage dropdown (o sabay ng ibang user), hindi dapat "bumalik sa dati" ang
+        // stage. Ipinapadala ng client ang `expected_from_stage`; kapag hindi tugma sa
+        // kasalukuyang DB value, may nangyaring ibang change — sabihin sa UI.
+        if ($request->filled('expected_from_stage')) {
+            $expected = trim((string) $request->input('expected_from_stage'));
+            $current = trim((string) ($sale->production_stage ?? ''));
+            if ($expected !== $current) {
+                return response()->json([
+                    'success' => false,
+                    'stale' => true,
+                    'message' => 'Nagbago ang stage (mula ' . ($current ?: 'HOLD') . '). I-refresh at i-tag muli.',
+                    'production_stage' => $current,
+                ], 409);
+            }
+        }
+
+        // Stage change guard: kung ang hinihinging stage ay PAREHO sa kasalukuyan,
+        // huwag nang mag-save (iwasan ang conflicting writes na nagpapabalik sa dati).
+        if ($request->filled('production_stage') && trim((string) $request->production_stage) === trim((string) $sale->production_stage)) {
+            return response()->json([
+                'success' => true,
+                'unchanged' => true,
+                'status' => $sale->kanban_status,
+                'production_stage' => $sale->production_stage,
+            ]);
+        }
+
         // 🔒 SUBCON LOCK (Andrew 2026-10-08): kapag naka-SUBCON ang order, LOCKED ang
         // production status — hindi pwedeng mag-tag ng ibang stage (dropdown man o kanban
         // drag). Kailangan munang i-Undo ang Subcon (Prod Manager / CEO / COO).
@@ -7568,6 +9214,26 @@ $services = json_decode($sale->services, true);
                 }
                 return redirect()->back()->with('error', $msg);
             }
+        }
+
+        // (2026-11-24) OPTIMISTIC LOCK: i-verify kung ang stage ay hindi nagbago
+        // mula nang i-render ang UI. Kung nagbago, huwag i-overwrite — nag-cacause ito
+        // ng "bumabalik sa PRESSING" kapag may dalawang sabay na nagbabago.
+        $__prevStageDb = trim((string) ($sale->getOriginal('production_stage') ?? $sale->production_stage ?? ''));
+        $__incoming = trim((string) $request->input('production_stage'));
+        $__expected = trim((string) $request->input('expected_from_stage'));
+        if ($__expected === '' && $__incoming !== '') {
+            // Walang expected na ipinadala -> gamitin ang na-load na value sa session
+            // para hindi ma-blind-overwrite ang change ng ibang user.
+            $__expected = $__prevStageDb;
+        }
+        if ($__expected !== '' && $__incoming !== '' && $__expected !== $__prevStageDb) {
+            return response()->json([
+                'success' => false,
+                'stale' => true,
+                'message' => 'Nagbago ang stage habang nag-sasave (kasalukuyan: ' . ($__prevStageDb ?: 'HOLD') . '). I-refresh ang page at i-tag muli.',
+                'production_stage' => $__prevStageDb,
+            ], 409);
         }
 
         $sale->kanban_status = $request->kanban_status;
@@ -7879,6 +9545,13 @@ $services = json_decode($sale->services, true);
         if (auth()->user() && auth()->user()->isClassScoped() && (int) $sale->department_id !== 4) {
             return response()->json(['success' => false, 'message' => 'Unauthorized access.'], 403);
         }
+        // iPrint / Consol manager → sariling dept lang (Andrew 2026-11-08)
+        if (auth()->user() && !auth()->user()->isClassScoped()) {
+            $__pDept = auth()->user()->scopedDepartmentId();
+            if ($__pDept && (int) $sale->department_id !== $__pDept) {
+                return response()->json(['success' => false, 'message' => 'Unauthorized access — sariling department lang.'], 403);
+            }
+        }
 
         // Unique priority enforcement: a priority number can only be used by ONE sale at a time.
         // FORCE INSERT (2026-09-09, by Andrew): Manager/CEO/COO lang ang pwedeng mag-override ng
@@ -7886,8 +9559,10 @@ $services = json_decode($sale->services, true);
         // sa max (Prio 15) ay mawawalan ng tag. Ang target sale ang kukuha ng chosen number.
         if ($request->filled('priority')) {
             $prio = (int) $request->priority;
+            $prioDept = (int) ($sale->department_id ?? 0);
             $holder = \App\Models\PrototypeSale::whereIn("status", ["confirmed", "in_production", "pending", "completed"])
                 ->whereNull('deleted_at')
+                ->where('department_id', $prioDept)
                 ->where('priority', $prio)
                 ->where('id', '!=', $sale->id)
                 ->first();
@@ -7908,6 +9583,7 @@ $services = json_decode($sale->services, true);
                 // Hihinto kapag may bakanteng slot; ang malampas sa max (Prio 15) ay made-default sa null (mawalan ng tag).
                 $toShift = \App\Models\PrototypeSale::whereIn("status", ["confirmed", "in_production", "pending", "completed"])
                     ->whereNull('deleted_at')
+                    ->where('department_id', $prioDept)
                     ->whereNotNull('priority')
                     ->where('priority', '>=', $prio)
                     ->where('id', '!=', $sale->id)
@@ -7940,6 +9616,7 @@ $services = json_decode($sale->services, true);
                 // Buong priority map para sa instant UI (kabilang ang na-clear na dating max Prio)
                 $all = \App\Models\PrototypeSale::whereIn("status", ["confirmed", "in_production", "pending", "completed"])
                     ->whereNull('deleted_at')
+                    ->where('department_id', $prioDept)
                     ->whereNotNull('priority')
                     ->orderBy('priority', 'asc')
                     ->get(['id', 'priority']);
@@ -7995,6 +9672,7 @@ $services = json_decode($sale->services, true);
         // kapag may na-tag na bagong Prio, dapat agad markahan ang numero na Taken sa ibang rows.)
         $all = \App\Models\PrototypeSale::whereIn('status', ['confirmed', 'in_production', 'pending', 'completed'])
             ->whereNull('deleted_at')
+            ->where('department_id', (int) ($sale->department_id ?? 0))
             ->whereNotNull('priority')
             ->orderBy('priority', 'asc')
             ->get(['id', 'priority']);
@@ -8065,22 +9743,27 @@ $services = json_decode($sale->services, true);
      */
     protected function reindexPriorities()
     {
+        // PER-DEPARTMENT (Andrew 2026-11-08): bawat dept may sariling Prio 1..15.
         $sales = \App\Models\PrototypeSale::whereIn('status', ['confirmed', 'in_production', 'pending', 'completed'])
             ->whereNull('deleted_at')
             ->whereNotNull('priority')
+            ->orderBy('department_id', 'asc')
             ->orderBy('priority', 'asc')
             ->orderBy('created_at', 'asc')
-            ->get(['id', 'priority']);
+            ->get(['id', 'priority', 'department_id']);
 
         $map = [];
-        $next = 1;
+        $next = [];
         foreach ($sales as $sale) {
-            if ((int) $sale->priority !== $next) {
-                $sale->priority = $next;
+            $d = (int) ($sale->department_id ?? 0);
+            if (!isset($next[$d])) $next[$d] = 1;
+            $want = $next[$d];
+            if ((int) $sale->priority !== $want) {
+                $sale->priority = $want;
                 $sale->save();
             }
-            $map[$sale->id] = $next;
-            $next++;
+            $map[$sale->id] = $want;
+            $next[$d] = $want + 1;
         }
 
         return $map;
@@ -8484,10 +10167,16 @@ SQL;
 
             // Photo lock (same rule as manager order list): non-admin/manager cannot move to Design+ without photos
             $dImgs = is_string($p->design_images) ? json_decode($p->design_images, true) : ($p->design_images ?? []);
-            $hasPhotos = collect($dImgs)->contains('type', 'file_screenshot') && collect($dImgs)->contains('type', 'sample_color');
+            $hasFileShot = collect($dImgs)->contains('type', 'file_screenshot');
+            $hasColorShot = collect($dImgs)->contains('type', 'sample_color');
+            $hasPhotos = $hasFileShot && $hasColorShot;
             $user = auth()->user();
             $canOverrideStatus = $user && $user->isManager();
             $isRestrictedViewer = $user && ($user->isCpo() || $user->isCmo() || $user->isSalesAgent() || $user->isSalesRepresentative() || $user->isGa());
+            // Andrew 2026-11-13: Dept managers (iPrint / Consol) are role=sales_agent pero
+            // MANAGER na rin — dapat may mockup thumbnail sila (dating null dahil sa isSalesAgent()).
+            $__mockupHidden = $isRestrictedViewer
+                && !($user && $user->isDeptManager() && !$user->isCpo() && !$user->isCmo() && !$user->isGa());
 
             return [
                 'id' => $p->id,
@@ -8506,12 +10195,15 @@ SQL;
                 'priority' => $p->priority,
                 'services' => $items,
                 'total_qty' => $totalQty,
-                'mockup_url' => $isRestrictedViewer ? null : $firstMockupUrl,
+                'mockup_url' => $__mockupHidden ? null : $firstMockupUrl,
                 'description' => $description,
                 'product_label' => $productLabel,
                 'sales_agent_name' => $isRestrictedViewer ? '' : ($p->sales_agent_name ? trim(explode(' ', trim($p->sales_agent_name))[0]) : ''),
                 'sales_agent_id' => $isRestrictedViewer ? null : $p->sales_agent_id,
                 'has_photos' => $hasPhotos,
+                // Tiered photo lock (same rules as manager order list) — Andrew 2026-11-08
+                'has_file_shot' => $hasFileShot,
+                'has_color_shot' => $hasColorShot,
                 'can_override' => $canOverrideStatus,
                 'date_needed' => $p->estimated_completion_date,
                 'estimated_completion_date' => $p->estimated_completion_date,
@@ -8570,6 +10262,174 @@ SQL;
         return response()->json([
             'success' => true,
             'message' => '📦 Project ' . ($sale->sales_number ?: '#' . $sale->id) . ' archived.',
+        ]);
+    }
+
+    /**
+     * BULK ARCHIVE — archive-eligible check + execute (Andrew 2026-11-19).
+     *
+     * Two actions on the same route:
+     *   GET  ?preview=1  -> returns the count/list of eligible + skipped (no writes)
+     *   POST             -> archives the eligible ones
+     *
+     * ARCHIVE CRITERIA (same rules as the single-sale archive() above, sinuri isa-isa):
+     *   1. CEO (admin) or COO only — managers cannot archive at all.
+     *   2. kanban_status === 'completed' AND production_stage === 'DONE'.
+     *   3. Not already archived, not deleted.
+     *   4. WALANG pending close-out review na 'accepted' pa lang — kailangang
+     *      na-mark nang REVIEWED (final sign-off) bago ma-archive.
+     *   5. WALANG payment na 'edit_pending' — hard block, kahit closed out na ang review.
+     *      (Andrew 2026-11-19: "hindi dapat ma-tag yun kasi edit pending pa")
+     *   6. Settled na ang bayad — may close-out (review_settled_amount > 0 o
+     *      balance_due <= 0), O sapat ang verified payments sa total_amount.
+     *
+     * Anything that fails a criterion is skipped and reported back with the reason,
+     * never silently archived.
+     */
+    public function archiveCompleted(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user || !($user->isAdmin() || $user->isCoo())) {
+            if ($request->wantsJson() || $request->ajax()) {
+                return response()->json(['success' => false, 'message' => 'Only the CEO and COO can archive projects.'], 403);
+            }
+            abort(403, 'Only the CEO and COO can archive projects.');
+        }
+
+        $VERIFIED = ['verified', 'down_payment_verified', 'additional_payment_verified', 'full_payment_verified'];
+
+        // Candidate set: DONE + completed, active, not archived.
+        $candidates = \App\Models\PrototypeSale::with('payments')
+            ->where('kanban_status', 'completed')
+            ->where('production_stage', 'DONE')
+            ->whereNull('archived_at')
+            ->whereNull('deleted_at')
+            ->orderBy('id')
+            ->get();
+
+        // Pending exec sign-off: ang `accepted` pa lang ay HINDI pa closed out —
+        // kailangan pang i-mark na `reviewed` ng CEO/COO bago ma-archive.
+        // (Andrew 2026-11-19: basta closed out review na, pwede nang i-archive.)
+        $pendingReviewIds = collect();
+        if ($candidates->isNotEmpty() && \Schema::hasTable('payment_review_requests')) {
+            $pendingReviewIds = \DB::table('payment_review_requests')
+                ->whereIn('prototype_sale_id', $candidates->pluck('id')->all())
+                ->where('status', 'accepted')   // accepted = verified ng accountant, wala pang sign-off
+                ->pluck('prototype_sale_id')
+                ->map(fn ($v) => (int) $v)
+                ->flip();
+        }
+
+        $eligible = [];
+        $skipped  = [];
+
+        // Status ng bawat payment para sa edit_pending check (isang query).
+        $salePaymentStatuses = [];
+        if ($candidates->isNotEmpty()) {
+            foreach (\DB::table('prototype_payments')
+                ->whereIn('prototype_sale_id', $candidates->pluck('id')->all())
+                ->get(['prototype_sale_id', 'payment_status']) as $row) {
+                $salePaymentStatuses[(int) $row->prototype_sale_id][$row->payment_status] = true;
+            }
+        }
+
+        foreach ($candidates as $sale) {
+            // CLOSE-OUT MODEL (Andrew 2026-11-19):
+            // Kung may ACCEPTED/REVIEWED na close-out review, settled na ang balance
+            // kahit kulang ang raw payment sum — hindi na kailangang mag-compare ng
+            // payments vs total. Ang tanging hadlang ay ang edit_pending.
+            $paid = (float) $sale->payments
+                ->filter(fn ($p) => in_array($p->payment_status, $VERIFIED, true))
+                ->sum('amount');
+            $total = (float) $sale->total_amount;
+            $balanceDue = (float) ($sale->balance_due_computed ?? 0);
+            $settled = (float) ($sale->review_settled_amount ?? 0);
+            $hasCloseOut = $settled > 0 || $balanceDue <= 0;
+
+            $statuses = $salePaymentStatuses[(int) $sale->id] ?? [];
+            $hasEditPending = isset($statuses['edit_pending']);
+
+            $reason = null;
+            if ($pendingReviewIds->has((int) $sale->id)) {
+                $reason = 'Pending close-out review (CEO/COO sign-off). I-mark muna na REVIEWED sa close-out review list.';
+            } elseif ($hasEditPending) {
+                // HARD BLOCK (Andrew 2026-11-19): may payment na hinihingi ang edit.
+                // Hinding-hindi ma-archive kahit closed out pa ang review.
+                $reason = 'May payment na EDIT PENDING — kailangang maayos muna bago i-archive.';
+            } elseif (!$hasCloseOut && $total > 0 && $paid + 0.005 < $total) {
+                $reason = 'Kulang ang bayad: ₱' . number_format($paid, 2) . ' ng ₱' . number_format($total, 2)
+                    . ' (status: ' . ($sale->payment_status ?: '—') . ').';
+            } elseif ($total <= 0 && !$hasCloseOut) {
+                $reason = 'Walang halaga (₱0.00) — titingnan muna bago i-archive.';
+            }
+
+            if ($reason) {
+                $skipped[] = [
+                    'id' => (int) $sale->id,
+                    'sales_number' => $sale->sales_number,
+                    'customer' => $sale->customer_name,
+                    'reason' => $reason,
+                ];
+                continue;
+            }
+
+            $eligible[] = $sale;
+        }
+
+        $summary = [
+            'eligible_count' => count($eligible),
+            'eligible_amount' => array_sum(array_map(fn ($s) => (float) $s->total_amount, $eligible)),
+            'skipped_count' => count($skipped),
+            'skipped' => $skipped,
+            'candidates' => count($candidates),
+        ];
+
+        // PREVIEW — walang writes.
+        if ($request->isMethod('GET') || $request->boolean('preview')) {
+            $summary['success'] = true;
+            $summary['preview'] = true;
+            $summary['eligible'] = array_map(fn ($s) => [
+                'id' => (int) $s->id,
+                'sales_number' => $s->sales_number,
+                'customer' => $s->customer_name,
+                'total' => (float) $s->total_amount,
+            ], $eligible);
+            return response()->json($summary);
+        }
+
+        // EXECUTE — isa-isang isulat, may transaction at final re-check.
+        \DB::beginTransaction();
+        try {
+            $archivedIds = [];
+            foreach ($eligible as $sale) {
+                $fresh = \App\Models\PrototypeSale::whereNull('archived_at')->whereNull('deleted_at')
+                    ->where('kanban_status', 'completed')->where('production_stage', 'DONE')
+                    ->find($sale->id);
+                if (!$fresh) {
+                    continue;
+                }
+                $fresh->archived_at = now();
+                $fresh->save();
+                $archivedIds[] = (int) $fresh->id;
+            }
+            \DB::commit();
+        } catch (\Throwable $e) {
+            \DB::rollBack();
+            return response()->json([
+                'success' => false,
+                'message' => 'Hindi natuloy ang archive: ' . $e->getMessage(),
+            ], 500);
+        }
+
+        return response()->json([
+            'success' => true,
+            'archived_count' => count($archivedIds),
+            'archived_amount' => array_sum(array_map(fn ($s) => (float) $s->total_amount, $eligible)),
+            'archived_ids' => $archivedIds,
+            'skipped_count' => count($skipped),
+            'skipped' => $skipped,
+            'message' => '📦 ' . count($archivedIds) . ' completed order(s) archived'
+                . (count($skipped) ? ', ' . count($skipped) . ' nilaktawan (hindi pa qualified).' : '.'),
         ]);
     }
 
@@ -8888,6 +10748,76 @@ SQL;
             'overpayment' => $newOverpayment,
             'updated_at' => now(),
         ]);
+    }
+
+    /**
+     * I-sync ang SALE-level reject state mula sa payment rows. (Andrew 2026-11-22)
+     *
+     * BUG NA INayos: kapag payment-level ang ni-reject (additional payment, atbp.),
+     * ang `prototype_payments.payment_status` ay nagiging `reject_pending` / `rejected`,
+     * pero ang `prototype_sales.payment_status` ay NAIWAN sa `reject_pending` at
+     * `reject_requested_by` = NULL. Resulta: orphan na card sa verification page na
+     * "Requested by Unknown" at hindi ma-confirm ninuman.
+     *
+     * Rules:
+     *  - May `reject_pending` pa ring payment  -> sale = reject_pending, requester = pinakauna
+     *  - Wala nang reject_pending, at may rejected -> sale = rejected (kung walang verified)
+     *  - Kung may verified payments pa -> huwag galawin ang sale status (may totoong bayad)
+     */
+    protected function syncSaleRejectStatus(int $saleId): void
+    {
+        try {
+            $sale = \DB::table('prototype_sales')->find($saleId);
+            if (!$sale) return;
+            // Sale-level reject_pending lang ang i-sync; ibang status ay hindi natin ginalaw.
+            if ($sale->payment_status !== 'reject_pending') return;
+
+            $pays = \DB::table('prototype_payments')
+                ->where('prototype_sale_id', $saleId)
+                ->get(['id', 'payment_status', 'reject_requested_by', 'reject_requested_at']);
+
+            $pending = $pays->where('payment_status', 'reject_pending');
+            $verifiedStates = ['verified', 'down_payment_verified', 'additional_payment_verified', 'full_payment_verified'];
+            $verified = $pays->whereIn('payment_status', $verifiedStates);
+            $rejected = $pays->where('payment_status', 'rejected');
+
+            if ($pending->count() > 0) {
+                // May pending pa — ibigay sa sale ang requester ng pinakauna (para
+                // magkaroon ng "Requested by" at may pwedeng mag-confirm).
+                $first = $pending->sortBy('reject_requested_at')->first();
+                if (empty($sale->reject_requested_by) && !empty($first->reject_requested_by)) {
+                    \DB::table('prototype_sales')->where('id', $saleId)->update([
+                        'reject_requested_by' => $first->reject_requested_by,
+                        'reject_requested_at' => $first->reject_requested_at,
+                        'updated_at' => now(),
+                    ]);
+                }
+                return;
+            }
+
+            // Wala nang pending. Kung may verified payments pa, huwag galawin
+            // (may totoong bayad — baka ibang payment ang na-reject lang).
+            if ($verified->count() > 0) return;
+
+            // Lahat ng payments ay rejected — i-sync ang sale.
+            if ($rejected->count() > 0) {
+                \DB::table('prototype_sales')->where('id', $saleId)->update([
+                    'payment_status' => 'rejected',
+                    'reject_requested_by' => null,
+                    'reject_requested_at' => null,
+                    'updated_at' => now(),
+                ]);
+                \App\Models\PaymentAuditLog::create([
+                    'prototype_sale_id' => $saleId,
+                    'payment_account_id' => $sale->payment_account_id,
+                    'user_id' => auth()->id(),
+                    'action' => 'status_synced',
+                    'remarks' => 'Sale status auto-synced to rejected (payment-level reject)',
+                ]);
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('syncSaleRejectStatus failed for sale ' . $saleId . ': ' . $e->getMessage());
+        }
     }
 
     public function verifyPayment(Request $request, $id)
@@ -9323,6 +11253,7 @@ SQL;
             ]);
 
             $this->recalcSalePaymentTotals((int) $saleId);
+            $this->syncSaleRejectStatus((int) $saleId);
 
             $msg = 'Rejection requested — waiting for a second verifier to confirm.';
 
@@ -9353,6 +11284,7 @@ SQL;
             ]);
 
             $this->recalcSalePaymentTotals((int) $saleId);
+            $this->syncSaleRejectStatus((int) $saleId);
 
             $msg = 'Rejection confirmed — payment is now rejected.';
 
@@ -9380,6 +11312,7 @@ SQL;
             ]);
 
             $this->recalcSalePaymentTotals((int) $saleId);
+            $this->syncSaleRejectStatus((int) $saleId);
 
             $msg = 'Rejection request cancelled — back to pending.';
 
@@ -9809,6 +11742,9 @@ SQL;
             ->leftJoin('payment_accounts', 'prototype_payments.payment_account_id', '=', 'payment_accounts.id')
             ->leftJoin('users as verifier', 'prototype_payments.verified_by', '=', 'verifier.id')
             ->when($ownAccountFilter, fn($q) => $q->where('payment_accounts.user_id', $ownAccountFilter))
+            // Deleted sales (soft-deleted sa Manager List) ay hindi na dapat lumabas sa
+            // verification queue — nakabitin lang sila doon kahit burado na ang sale.
+            ->whereNull('prototype_sales.deleted_at')
             ->select([
                 'prototype_payments.*',
                 'prototype_payments.id as payment_id',
@@ -9909,9 +11845,18 @@ SQL;
                 'prototype_sales.sales_agent_id',
                 'payment_accounts.name as account_name',
                 'verifier.name as verified_by_name',
+                // Huling nag-confirm ng edit sa payment na ito (second verifier) —
+                // para may bakas sa Recently Verified kung sino nag-apply ng edit
+                // at ano ang nabago, hindi lang kung sino ang unang nag-verify.
+                \DB::raw("(SELECT l.user_id FROM payment_audit_logs l
+                        WHERE l.action = 'edited_ref'
+                          AND l.prototype_sale_id = prototype_sales.id
+                          AND (l.payment_id = prototype_payments.id OR l.payment_id IS NULL)
+                        ORDER BY l.id DESC LIMIT 1) as last_edit_confirmer_id"),
             ])
             ->whereIn('prototype_payments.payment_status', ['verified', 'down_payment_verified', 'additional_payment_verified', 'full_payment_verified'])
             ->whereNull('prototype_sales.archived_at')
+            ->whereNull('prototype_sales.deleted_at')
             ->when($ownAccountFilter, fn($q) => $q->where('payment_accounts.user_id', $ownAccountFilter))
             ->when($pvFrom, fn($q) => $q->whereDate('prototype_payments.payment_date', '>=', $pvFrom))
             ->when($pvTo, fn($q) => $q->whereDate('prototype_payments.payment_date', '<=', $pvTo))
@@ -9986,6 +11931,80 @@ SQL;
                 ]))
             ->orderBy('reject_requested_at', 'desc')
             ->get();
+
+        // === REJECTION REASONS (Andrew 2026-11-19) ===
+        // Dati, kailangang buksan pa ang sale page para malaman kung BAKIT na-reject.
+        // Ngayon kasama na ang dahilan dito mismo sa verification hub.
+        // Source: payment_audit_logs.remarks (action = reject_requested / rejected).
+        $pvRejectReasons = [];
+        $pvRejectReasonsFlat = [];
+        try {
+            // (2026-12-04, Andrew) Ang dapat lumabas ay ang VERIFIER NA NAG-REJECT
+            // (reject_requested), hindi ang nag-confirm. Ang 'rejected' ay fallback
+            // para sa lumang logs na walang request row.
+            $pvLogs = \App\Models\PaymentAuditLog::with('user')
+                ->whereIn('action', ['reject_requested', 'rejected'])
+                ->whereNotNull('remarks')
+                ->where('remarks', '!=', '')
+                // Sqlite-safe priority ordering (walang FIELD()); MariaDB man o sqlite,
+                // mauuna pa rin ang 'rejected' para mapalitan ito ng 'reject_requested'
+                // sa loop sa ibaba (flat = pinakamataas na priority).
+                ->orderByRaw("CASE WHEN action = 'rejected' THEN 0 ELSE 1 END")
+                ->orderByDesc('id')
+                ->limit(600)
+                ->get();
+            // Index by sale id; panatilihin ang MGA pinakabagong entries per sale
+            // para ma-match sa tamang pending rejection (may sales na 2x na-reject
+            // sa loob ng ilang minuto — iba ang dahilan ng bawat isa).
+            foreach ($pvLogs as $lg) {
+                $sid = (int) $lg->prototype_sale_id;
+                $entry = [
+                    'remarks' => $lg->remarks,
+                    'by' => $lg->user?->display_label ?? ($lg->user?->name ?? 'Verifier'),
+                    'at' => $lg->created_at,
+                    'action' => $lg->action,
+                ];
+                $pvRejectReasons[$sid][] = $entry;              // newest first
+                // (2026-12-04, Andrew) 'reject_requested' ang palaging pipiliin bilang
+                // dahilan ng pag-reject; ang 'rejected' (confirmation) ay fallback lang.
+                if (!isset($pvRejectReasonsFlat[$sid])
+                    || ($entry['action'] === 'reject_requested' && $pvRejectReasonsFlat[$sid]['action'] !== 'reject_requested')) {
+                    $pvRejectReasonsFlat[$sid] = $entry;
+                }
+            }
+        } catch (\Throwable $e) {
+            // Huwag ipa-crash ang page kung may schema/log issue.
+        }
+
+        // === EDIT CONFIRMATION HISTORY (Andrew 2026-11-22) ===
+        // Kapag may nag-confirm ng edit (second verifier), babalik ang payment sa
+        // pending verification ng original requester. Dati, wala nang bakas kung
+        // SINO ang nag-confirm at ANO ang nabago. Ngayon, dala ng bawat pending
+        // edit entry ang pinakabagong 'edited_ref' log ng sale (kasama ang
+        // naka-apply na ref/date/amount sa old/new value).
+        $pvEditConfirmHistory = [];
+        try {
+            $pvEditLogs = \App\Models\PaymentAuditLog::with('user')
+                ->where('action', 'edited_ref')
+                ->orderByDesc('id')
+                ->limit(400)
+                ->get();
+            foreach ($pvEditLogs as $lg) {
+                $sid = (int) $lg->prototype_sale_id;
+                if (!isset($pvEditConfirmHistory[$sid])) {
+                    $pvEditConfirmHistory[$sid] = [
+                        'by' => $lg->user?->display_label ?? ($lg->user?->name ?? 'Verifier'),
+                        'at' => $lg->created_at,
+                        'old' => $lg->old_value,
+                        'new' => $lg->new_value,
+                        'remarks' => $lg->remarks,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {
+            // Huwag ipa-crash ang page kung may schema/log issue.
+        }
+
 
         // Pending edit requests (change ref/amount/date) awaiting a second verifier
         $pendingEdits = \DB::table('prototype_payments')
@@ -10117,11 +12136,42 @@ SQL;
             $pe->dup_verified_count = collect($pe->dup_matches)->where('verified', true)->count();
             $pe->dup_pending_count = collect($pe->dup_matches)->where('verified', false)->count();
         }
+        // === EDIT-CONFIRM HISTORY per PAYMENT (Andrew 2026-11-22) ===
+        // Kapag na-confirm ang isang edit, bumabalik ang payment sa Pending Verification.
+        // Dati, hindi malaman kung BAKIT may nalihis na date/amount o sino ang humawak.
+        // Ngayon, ang pinakabagong 'edited_ref' log ng BAWAT payment ay kalakip.
+        $pvPaymentEditHist = [];
+        try {
+            $pvPayIds = collect($pendingPayments)->pluck('payment_id')->filter()->values()->all();
+            if (!empty($pvPayIds)) {
+                $pvPayLogs = \App\Models\PaymentAuditLog::with('user')
+                    ->where('action', 'edited_ref')
+                    ->whereIn('payment_id', $pvPayIds)
+                    ->orderByDesc('id')
+                    ->limit(500)
+                    ->get();
+                foreach ($pvPayLogs as $lg) {
+                    $pid = (int) $lg->payment_id;
+                    if (!isset($pvPaymentEditHist[$pid])) {
+                        $pvPaymentEditHist[$pid] = [
+                            'by' => $lg->user?->display_label ?? ($lg->user?->name ?? 'Verifier'),
+                            'at' => $lg->created_at,
+                            'old' => $lg->old_value,
+                            'new' => $lg->new_value,
+                            'remarks' => $lg->remarks,
+                        ];
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            // Huwag ipa-crash ang page.
+        }
+
         $dupRefCount = collect($pendingPayments)->filter(function ($p) { return !empty($p->dup_matches); })->count()
                      + collect($pendingLayoutJobs)->filter(function ($l) { return !empty($l->dup_matches); })->count()
                      + collect($pendingEdits)->filter(function ($e) { return !empty($e->dup_matches); })->count();
 
-        return view('sales.prototype.verification', compact('pendingPayments', 'verifiedPayments', 'accounts', 'pendingRejections', 'pendingEdits', 'pendingLayoutJobs', 'dupRefCount', 'pvFrom', 'pvTo'));
+        return view('sales.prototype.verification', compact('pendingPayments', 'verifiedPayments', 'accounts', 'pendingRejections', 'pendingEdits', 'pendingLayoutJobs', 'dupRefCount', 'pvFrom', 'pvTo', 'pvRejectReasons', 'pvRejectReasonsFlat', 'pvEditConfirmHistory', 'pvPaymentEditHist'));
     }
 
     /**
@@ -10399,14 +12449,25 @@ SQL;
             ->get()
             ->keyBy('account_id');
 
-        // Pending payments count per account (payments awaiting verification)
+        // Pending payments count per account (payments awaiting verification).
+        // Andrew 2026-11-22: dating kasama ang 'reject_pending' at 'edit_pending' —
+        // kaya lumalabas ang badge na 3 (reject 1 + pending 2) kahit 2 lang ang
+        // totoong hinihintay na i-VERIFY. Ang reject_pending ay hinihintay ang
+        // CONFIRM REJECT (Rejected & Cancelled panel), at ang edit_pending ay
+        // hinihintay ang CONFIRM EDIT (Pending Edit Approval) — hindi Verify.
+        // Para tugma ang bilang sa listahan ng Pending Verification, 'pending' lang.
         $pendingCounts = \DB::table('prototype_payments')
+            ->leftJoin('prototype_sales', 'prototype_payments.prototype_sale_id', '=', 'prototype_sales.id')
             ->select([
-                'payment_account_id',
+                'prototype_payments.payment_account_id',
                 \DB::raw('COUNT(*) as pending_count'),
             ])
-            ->whereIn('payment_status', ['pending', 'reject_pending', 'edit_pending'])
-            ->groupBy('payment_account_id')
+            ->where('prototype_payments.payment_status', 'pending')
+            // Parehong exclusion ng verification queue — deleted at archived na sale
+            // ay hindi na lumalabas doon, kaya hindi rin dapat umabot sa count.
+            ->whereNull('prototype_sales.deleted_at')
+            ->whereNull('prototype_sales.archived_at')
+            ->groupBy('prototype_payments.payment_account_id')
             ->get()
             ->keyBy('payment_account_id');
 
@@ -10905,7 +12966,10 @@ SQL;
     public function agentDashboard(Request $request)
     {
         $user = auth()->user();
-        if (!$user->isSalesAgent() && !$user->isSalesRepresentative() && !$user->isAdmin() && !$user->isCoo() && !$user->isCpo() && !$user->isCmo() && !$user->isQa()) {
+        // (2026-11-27, Andrew) Sinumang nakaka-access ng "My Sales Dashboard" ay dapat
+        // may access din sa mga self-service page (My Pending Payment / My Archived /
+        // Active Jobs). Iisa na lang ang basehan — walang "Unauthorized" para sa kanila.
+        if (!$user->canAccessAgentDashboard()) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -11178,7 +13242,15 @@ SQL;
         // Production check counts (GA/QA1/QA2 checked) — read-only, batched (1 query) para sa status progress meter.
         $prodCheckCounts = \App\Services\ProductionCheckCountService::forSales($sales->pluck('id')->all());
 
-        return view('sales.prototype.agent-dashboard', compact('sales', 'statuses', 'statusLabels', 'departments', 'filters', 'notifications', 'urgentNotifications', 'unreadCount', 'totalPieces', 'totalValue', 'totalCollected', 'totalBalance', 'services', 'verificationCounts', 'prodStageOptions', 'prodStageCounts', 'timeRequestCounts', 'prodCheckCounts'));
+        // Team Board Spotlight (Andrew 2026-11-13) — TOP 1 + TOP 3 banner sa /sales/team.
+        // Read-only; null kapag naka-off ang leaderboard sa board settings o walang sales pa.
+        $teamSpotlight = \App\Services\TeamBoardSpotlightService::standings();
+
+        // Pending Balance per department (Andrew 2026-11-13) — reminder sa ilalim
+        // ng floating card: iPrint / Consol / Class na natitirang bayad.
+        $pendingBalance = \App\Services\PendingBalanceService::forCurrentUser();
+
+        return view('sales.prototype.agent-dashboard', compact('sales', 'statuses', 'statusLabels', 'departments', 'filters', 'notifications', 'urgentNotifications', 'unreadCount', 'totalPieces', 'totalValue', 'totalCollected', 'totalBalance', 'services', 'verificationCounts', 'prodStageOptions', 'prodStageCounts', 'timeRequestCounts', 'prodCheckCounts', 'teamSpotlight', 'pendingBalance'));
     }
 
     /**
@@ -11187,10 +13259,171 @@ SQL;
      * na mag-archive/restore. Layunin: para bumaba ang active dashboard list ng agent pero
      * may sariling archive view sila. (Andrew 2026-09-24)
      */
+    /**
+     * "My Active Jobs" (Andrew 2026-11-26) — text-style list ng mga order na
+     * nasa FOR FORMAT / PRINTING / PRESSING / CUTTING / SEWING / QA pa lang.
+     * Read-only: display lang, walang binabago sa sale o sa stage.
+     */
+    public function agentActiveJobs(Request $request)
+    {
+        $user = auth()->user();
+        $stages = ['FOR FORMAT', 'PRINTING', 'PRESSING', 'CUTTING', 'SEWING', 'QA'];
+
+        $query = \App\Models\PrototypeSale::query()
+            ->where('sales_agent_id', $user->id)
+            ->whereNull('archived_at')
+            ->whereIn('production_stage', $stages);
+
+        if ($request->filled('q')) {
+            $term = '%' . trim($request->q) . '%';
+            $query->where(function ($q) use ($term) {
+                $q->where('customer_name', 'like', $term)
+                  ->orWhere('sales_number', 'like', $term);
+            });
+        }
+
+        $sales = $query->orderBy('estimated_completion_date')->orderBy('id')->get([
+            'id', 'sales_number', 'customer_name', 'production_stage',
+            'estimated_completion_date', 'rescheduled_date', 'services', 'total_amount',
+        ]);
+
+        $rows = [];
+        foreach ($sales as $s) {
+            $qty = 0;
+            $svc = is_string($s->services) ? (json_decode($s->services, true) ?: []) : (array) $s->services;
+            foreach ($svc as $it) {
+                if (!is_array($it)) continue;
+                if (isset($it['quantity']) && (int) $it['quantity'] > 0) {
+                    $qty += (int) $it['quantity'];
+                } else {
+                    $qty += (int) ($it['printing']['printQty'] ?? 0);
+                }
+            }
+            $due = $s->rescheduled_date ?: $s->estimated_completion_date;
+            $daysLeft = null;
+            if ($due) {
+                $daysLeft = (int) \Carbon\Carbon::now()->startOfDay()
+                    ->diffInDays(\Carbon\Carbon::parse($due)->startOfDay(), false);
+            }
+            $rows[] = [
+                'id' => $s->id,
+                'sales_number' => $s->sales_number,
+                'customer' => $s->customer_name,
+                'stage' => $s->production_stage,
+                'qty' => $qty,
+                'due' => $due,
+                'days_left' => $daysLeft,
+                'total' => (float) ($s->total_amount ?? 0),
+            ];
+        }
+
+        // Text block — kaparehong format ng hinihingi ni Andrew:
+        // "SALE-... · 1 pcs — ANDREW - 5 Days due"
+        $lines = [];
+        foreach ($rows as $i => $r) {
+            $dueTxt = 'walang due date';
+            if ($r['days_left'] !== null) {
+                if ($r['days_left'] < 0) {
+                    $dueTxt = abs($r['days_left']) . ' Day(s) overdue';
+                } elseif ($r['days_left'] === 0) {
+                    $dueTxt = 'Due today';
+                } else {
+                    $dueTxt = $r['days_left'] . ' Day(s) due';
+                }
+            }
+            $lines[] = ($i + 1) . '. ' . $r['sales_number']
+                . ' · ' . $r['qty'] . ' pcs — ' . mb_strtoupper($r['customer'] ?: '-')
+                . ' (' . $r['stage'] . ') - ' . $dueTxt;
+        }
+        $text = implode("\n", $lines);
+
+        return view('sales.prototype.agent-active-jobs', [
+            'rows' => $rows,
+            'text' => $text,
+            'stages' => $stages,
+            'search' => (string) $request->q,
+        ]);
+    }
+
+    /**
+     * (2026-11-27, Andrew) Sariling Pending Payment ng agent — read-only.
+     * Button nasa /sales/team kahanay ng My Archived / Active Jobs / Production Feedback.
+     * Reuse lang ng pendingPayment() logic via the "agent_id" filter, para iisang
+     * computation lang ang pinagmumulan ng numero (walang bagong formula).
+     */
+    public function agentPendingPayment(Request $request)
+    {
+        $user = auth()->user();
+        if (!$user) {
+            abort(403, 'Unauthorized access.');
+        }
+        // (2026-11-27, Andrew) Parehas na gate sa "My Sales Dashboard" — basta na-access
+        // niya iyon, may access din siya dito.
+        if (!$user->canAccessAgentDashboard()) {
+            abort(403, 'Unauthorized access.');
+        }
+
+        // Read-only page: pinipilit ang sariling agent_id kahit ano pa ang nasa URL.
+        $merged = array_merge($request->query(), [
+            'agent_id' => $user->id,
+            'scope' => $request->query('scope') === 'all' ? 'all' : 'dispatch',
+        ]);
+        $inner = Request::create($request->path(), 'GET', $merged);
+
+        try {
+            $data = app(\App\Http\Controllers\PrototypeSalesController::class)
+                ->pendingPayment($inner)
+                ->getData();
+        } catch (\Throwable $e) {
+            // (2026-11-27) Isang sale lang na may sirang data ay hindi dapat mag-500/403
+            // sa buong page. I-log ang totoong error para susunod na ma-trace kung sino.
+            \Log::error('agentPendingPayment failed for user ' . $user->id . ' (' . $user->name . '): ' . $e->getMessage(), [
+                'file' => $e->getFile(), 'line' => $e->getLine(),
+            ]);
+            $data = [
+                'groups' => [], 'running' => ['total' => 0, 'pending' => 0, 'verified' => 0, 'unpaid' => 0],
+                'orderCount' => 0, 'agentCount' => 0,
+                'kpi' => ['collectible' => 0, 'collectible_orders' => 0, 'pending_verification' => 0],
+                'ppText' => 'Walang ma-load.', 'filters' => ['scope' => $merged['scope']],
+                'agentOptions' => collect(), 'stageOptions' => collect(), 'rows' => [],
+            ];
+        }
+
+        // Read-only: walang edit/verify actions dito, at sarili lang ang agent filter.
+        // (2026-11-27, Andrew) "mukhang nakikita lahat" — nakikita pala ang COMPANY-WIDE
+        // KPI sa itaas. Dito sariling bilang lang ang ipinapakita sa mga KPI card, para
+        // walang total ng ibang agent na lumalabas sa page ng isang agent.
+        $selfCollectible = 0.0;
+        $selfCollectibleOrders = 0;
+        $selfPendingVerif = 0.0;
+        foreach ($data['groups'] as $g) {
+            foreach ($g['rows'] as $row) {
+                $selfPendingVerif += (float) ($row['pending'] ?? 0);
+                if ((float) ($row['unpaid'] ?? 0) > 0.009) {
+                    $selfCollectible += (float) $row['unpaid'];
+                    $selfCollectibleOrders++;
+                }
+            }
+        }
+        $data['kpi'] = [
+            'collectible' => round($selfCollectible, 2),
+            'collectible_orders' => $selfCollectibleOrders,
+            'pending_verification' => round($selfPendingVerif, 2),
+        ];
+        $data['agentSelfView'] = true;
+        $data['selfAgentName'] = $user->name;
+        $data['hasOwnSales'] = $data['orderCount'] > 0 || $data['kpi']['collectible_orders'] > 0;
+
+        return view('sales.prototype.agent-pending-payment', $data);
+    }
+
     public function agentArchived(Request $request)
     {
         $user = auth()->user();
-        if (!$user->isSalesAgent() && !$user->isSalesRepresentative() && !$user->isAdmin() && !$user->isCoo() && !$user->isCpo() && !$user->isCmo() && !$user->isQa()) {
+        // (2026-11-27, Andrew) Sinumang nakaka-access ng "My Sales Dashboard" ay dapat
+        // may access din sa mga self-service page (My Pending Payment / My Archived /
+        // Active Jobs). Iisa na lang ang basehan — walang "Unauthorized" para sa kanila.
+        if (!$user->canAccessAgentDashboard()) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -11603,9 +13836,10 @@ SQL;
             ->where(\DB::raw('COALESCE(rescheduled_date, estimated_completion_date)'), '<=', now()->addDay())
             ->whereNotIn('kanban_status', ['ready_for_delivery', 'delivered', 'completed']);
 
-        // Class Production Manager: Class department only
-        if ($user->isClassScoped()) {
-            $query->where('department_id', 4);
+        // Dept scope: Class manager → Class; iPrint/Consol manager → sariling dept (Andrew 2026-11-08)
+        $__rtDept = $user->scopedDepartmentId();
+        if ($__rtDept) {
+            $query->where('department_id', $__rtDept);
         }
 
         $sales = $query->get();
@@ -11656,8 +13890,9 @@ SQL;
 
         $sale = \App\Models\PrototypeSale::findOrFail($id);
 
-        // Class Production Manager: Class department only
-        if ($user->isClassScoped() && (int) $sale->department_id !== 4) {
+        // Dept scope: Class manager → Class; iPrint/Consol manager → sariling dept (Andrew 2026-11-08)
+        $__rtDept = $user->scopedDepartmentId();
+        if ($__rtDept && (int) $sale->department_id !== $__rtDept) {
             abort(403, 'Unauthorized access.');
         }
 
@@ -11756,7 +13991,18 @@ SQL;
             // lumang needed_by (hal. SALE-20260912-6AA5149CDD8FB) kahit wala na sa Manager Order List.
             // (Andrew 2026-10-06)
             ->whereIn('status', ['confirmed', 'in_production', 'pending', 'completed'])
-            ->whereNotNull('needed_by')
+            // === NEEDED TIME HINDI NA REQUIRED (Andrew 2026-11-14) ===
+            // Dati: `whereNotNull('needed_by')` — kaya kahit naka-Prio ang order sa Manager
+            // Order List, HINDI ito lumalabas sa Set Time List habang wala pang needed time
+            // na nire-request ng agent. Resulta: 13 orders na may Prio 1..15 pero ZERO ang
+            // lumalabas sa page (at zero rin sa "⭐ May Prio" filter).
+            // Ngayon: kasama ang LAHAT ng naka-Prio mula sa Manager Order List (parehong base
+            // filter: active status, hindi archived, hindi SUBCON) kahit walang needed_by.
+            // Yung may needed_by, tulad ng dati pa rin — walang binago sa kanila.
+            ->where(function ($q) {
+                $q->whereNotNull('needed_by')
+                  ->orWhereNotNull('priority');
+            })
             ->whereNull('archived_at')
             // I-exclude ang mga naka-tag nang SUBCON (subcontracted) — wala na sila sa
             // prod floor kaya hindi na dapat lumabas sa Set Time List. (Andrew 2026-10-23)
@@ -11874,7 +14120,15 @@ SQL;
         $sort = $request->get('sort', 'needed_asc');
         switch ($sort) {
             case 'needed_asc':
-                $sales = $query->orderBy('needed_by')->orderBy('id')->get();
+                // Inuuna ang naka-Prio (Prio 1..15), tapos ang may needed date, tapos id.
+                // Dahil kasama na ngayon ang naka-Prio na walang needed time (Andrew 2026-11-14),
+                // kung plain `orderBy('needed_by')` lang, mahuhulog sila sa pinaka-ilalim
+                // (NULL = huli sa MySQL ASC) at para bang wala pa rin sila.
+                $sales = $query->orderByRaw('priority IS NULL')
+                    ->orderBy('priority', 'asc')
+                    ->orderBy('needed_by')
+                    ->orderBy('id')
+                    ->get();
                 break;
             case 'needed_desc':
                 $sales = $query->orderByDesc('needed_by')->orderBy('id')->get();
@@ -11893,7 +14147,9 @@ SQL;
                 break;
             case 'arrangement':
             default:
-                $sales = $query->orderByRaw('set_time_sort IS NULL')   // ina-arrange muna (may sort), tapos ang wala pa
+                $sales = $query->orderByRaw('priority IS NULL')      // inuuna ang naka-Prio
+                    ->orderBy('priority', 'asc')
+                    ->orderByRaw('set_time_sort IS NULL')            // ina-arrange muna (may sort), tapos ang wala pa
                     ->orderBy('set_time_sort')
                     ->orderBy('needed_by')
                     ->get();
@@ -11962,7 +14218,12 @@ SQL;
         if (!$user->isAdmin() && !$user->isCoo() && !$classScoped) {
             $usedPrioQuery->where('sales_agent_id', $user->id);
         }
-        $usedPriorities = $usedPrioQuery->pluck('sales_number', 'priority')->toArray();
+        // PER-DEPARTMENT "Taken" map (Andrew 2026-11-08)
+        $usedPrioritiesByDept = [];
+        foreach ($usedPrioQuery->get(['priority', 'sales_number', 'department_id']) as $__pr) {
+            $usedPrioritiesByDept[(int) ($__pr->department_id ?? 0)][(int) $__pr->priority] = $__pr->sales_number;
+        }
+        $usedPriorities = [];
         $canForcePriority = $user->isManager() || $user->isCoo();
         $priorityMax = 15;
 
@@ -12015,7 +14276,7 @@ SQL;
             if ($rem > 0) { $stlQa1Remaining[(int) $sid] = $rem; }
         }
 
-        return view('sales.prototype.set-time-list', compact('sales', 'agents', 'departments', 'statusToStage', 'tab', 'activeCount', 'doneCount', 'usedPriorities', 'canForcePriority', 'priorityMax', 'dispatchAt', 'stlBackjobSaleIds', 'stlQa1Remaining'));
+        return view('sales.prototype.set-time-list', compact('sales', 'agents', 'departments', 'statusToStage', 'tab', 'activeCount', 'doneCount', 'usedPriorities', 'canForcePriority', 'priorityMax', 'usedPrioritiesByDept', 'dispatchAt', 'stlBackjobSaleIds', 'stlQa1Remaining'));
     }
 
     /**
@@ -12348,7 +14609,7 @@ SQL;
     public function backjobList()
     {
         $user = auth()->user();
-        if (!$user || !($user->isAdmin() || $user->role === 'manager' || $user->isCoo() || $user->isClassScoped() || $user->isTrimmerQa() || ($user->isGa() && !$user->isExternalGa()))) {
+        if (!$user || !($user->isAdmin() || $user->role === 'manager' || $user->isCoo() || $user->isClassScoped() || $user->isTrimmerQa() || $user->isDeptManager() || ($user->isGa() && !$user->isExternalGa()))) {
             abort(403, 'Only managers and GA can view the backjob list.');
         }
 
@@ -12360,6 +14621,27 @@ SQL;
             5 => "MTO",
             6 => "Other",
         ];
+
+        // (admin/board) ay may switcher; ang dept manager (users.department = 'iPrint'
+        // o 'Consol') ay naka-lock sa sariling department at walang switcher.
+        // Walang ?dept sa URL = 'all' -> eksaktong dating behaviour, walang nabago.
+        $deptCodeMap = ['iprint' => 1, 'consol' => 2, 'cinco' => 3, 'class' => 4, 'mto' => 5, 'other' => 6];
+        $deptLabels  = ['iprint' => 'iPrint', 'consol' => 'Consol', 'cinco' => 'Cinco', 'class' => 'Class', 'mto' => 'MTO'];
+        $userDeptScope = ($user && method_exists($user, 'productionDeptScope')) ? $user->productionDeptScope() : null;
+        if ($userDeptScope === null) {
+            $allowedDepts = ['iprint', 'consol'];           // switcher options for unrestricted users
+        } else {
+            $allowedDepts = array_values(array_intersect(array_keys($deptCodeMap), $userDeptScope));
+            if (empty($allowedDepts)) { $allowedDepts = ['iprint']; }
+        }
+        if ($userDeptScope !== null) {
+            $activeDept = $allowedDepts[0];                 // locked, walang switcher
+        } else {
+            $reqDept = strtolower(trim((string) request()->dept));
+            $activeDept = in_array($reqDept, $allowedDepts, true) ? $reqDept : 'all';
+        }
+        $activeDeptId = ($activeDept === 'all') ? null : ($deptCodeMap[$activeDept] ?? null);
+        $deptLocked = ($userDeptScope !== null);   // locked dept manager: walang "Overview" option
 
         // All checklists that have any backjob comments
         $checklists = \App\Models\ProductionChecklist::where(function ($q) {
@@ -12654,7 +14936,7 @@ SQL;
         foreach ($checklists as $chk) {
             $sale = \DB::table('prototype_sales')->find($chk->sale_id);
             if (!$sale) continue;
-            if ($user && $user->isClassScoped() && (int) $sale->department_id !== 4) continue;
+            if ($activeDeptId && (int) $sale->department_id !== $activeDeptId) continue;
 
             $svcItemsH = is_string($sale->services) ? json_decode($sale->services, true) : ($sale->services ?? []);
             $nameByIdH = [];
@@ -12839,6 +15121,29 @@ SQL;
     {
         $user = auth()->user();
 
+        // ---- Department dashboard scope (Andrew 2026-11-08) ----
+        // iPrint at Consol ay may sariling production dashboard. Ang unrestricted user
+        // (admin/board) ay may switcher; ang dept manager (users.department = 'iPrint'
+        // o 'Consol') ay naka-lock sa sariling department at walang switcher.
+        // Walang ?dept sa URL = 'all' -> eksaktong dating behaviour, walang nabago.
+        $deptCodeMap = ['iprint' => 1, 'consol' => 2, 'cinco' => 3, 'class' => 4, 'mto' => 5, 'other' => 6];
+        $deptLabels  = ['iprint' => 'iPrint', 'consol' => 'Consol', 'cinco' => 'Cinco', 'class' => 'Class', 'mto' => 'MTO'];
+        $userDeptScope = ($user && method_exists($user, 'productionDeptScope')) ? $user->productionDeptScope() : null;
+        if ($userDeptScope === null) {
+            $allowedDepts = ['iprint', 'consol', 'class'];
+        } else {
+            $allowedDepts = array_values(array_intersect(array_keys($deptCodeMap), $userDeptScope));
+            if (empty($allowedDepts)) { $allowedDepts = ['iprint']; }
+        }
+        if ($userDeptScope !== null) {
+            $activeDept = $allowedDepts[0];
+        } else {
+            $reqDept = strtolower(trim((string) $request->dept));
+            $activeDept = in_array($reqDept, $allowedDepts, true) ? $reqDept : 'all';
+        }
+        $activeDeptId = ($activeDept === 'all') ? null : ($deptCodeMap[$activeDept] ?? null);
+        $deptLocked = ($userDeptScope !== null);
+
         // ---- Filters (date range, kanban status, search, archived) ----
         $filters = [
             'date_from' => $request->date_from ?? '',
@@ -12853,7 +15158,7 @@ SQL;
 
         // Scope: Prod Manager → Class only; Admin/COO/Manager → all departments.
         // $archivedMode: 'all' (default, include archived) | 'active' | 'archived'.
-        $deptFilter = function ($q, $archivedMode = null) use ($user, $filters) {
+        $deptFilter = function ($q, $archivedMode = null) use ($user, $filters, $activeDeptId) {
             $arch = $archivedMode ?? ($filters['archived'] ?? 'all');
             $q->whereIn('status', ['confirmed', 'in_production', 'pending', 'completed']);
             if ($arch === 'active') {
@@ -12863,6 +15168,10 @@ SQL;
             }
             if ($user && $user->isClassScoped()) {
                 $q->where('department_id', 4);
+            }
+            // Active department dashboard (iPrint / Consol switcher)
+            if ($activeDeptId) {
+                $q->where('department_id', $activeDeptId);
             }
             if (!empty($filters['date_from'])) {
                 $q->where('created_at', '>=', $filters['date_from'] . ' 00:00:00');
@@ -12985,20 +15294,44 @@ SQL;
         $kanbanTotal = array_sum($kanbanCounts);
 
         // ---- Production stages (same map as manager list) ----
-        $stageLabels = [
-            'FOR SAMPLE'   => 'Sample/Approval',
-            'FOR APPROVAL' => 'Sample/Approval',
-            'FOR FORMAT'   => 'Design',
-            'PRINTING'     => 'Design',
-            'PRESSING'     => 'Production',
-            'CUTTING'      => 'Production',
-            'SEWING'       => 'Production',
-            'QA'           => 'Quality Check',
-            'HOLD'         => 'Hold',
-            'DISPATCH'     => 'Ready for Delivery',
-            'UNPAID'       => 'Delivered',
-            'DONE'         => 'Completed',
-        ];
+        // Andrew 2026-11-13: department-aware na. Ang iPrint/Consol ay may SARILING print flow
+        // (sample print -> stock prep -> printing -> pressing -> dispatch) at hindi pareho sa
+        // Class garment flow (cutting/sewing/QA). Kapag Class o all ang view, dating map pa rin.
+        $isPrintDept = in_array($activeDept, ['iprint', 'consol'], true);
+        $stageLabels = $isPrintDept
+            ? [
+                'FOR SAMPLE'        => 'Sample Print',
+                'SAMPLE PRINT MUNA' => 'Sample Print',
+                'FOR APPROVAL'      => 'For Approval',
+                'STOCK PREPARATION' => 'Stock Preparation',
+                'PRINTING'          => 'Printing',
+                'FOR FORMAT'        => 'For Format',
+                'PRESSING'          => 'Pressing',
+                'CUTTING'           => 'Cutting',
+                'SEWING'            => 'Sewing',
+                'QA'                => 'Quality Check',
+                'HOLD'              => 'Hold',
+                'DISPATCH'          => 'Ready for Delivery',
+                'UNPAID'            => 'Delivered',
+                'DONE'              => 'Completed',
+            ]
+            : [
+                'FOR SAMPLE'        => 'Sample/Approval',
+                'SAMPLE PRINT MUNA' => 'Sample Print',
+                'FOR APPROVAL'      => 'Sample/Approval',
+                'STOCK PREPARATION' => 'Stock Preparation',
+                'FOR FORMAT'        => 'Design',
+                'PRINTING'          => 'Design',
+                'PRESSING'          => 'Production',
+                'CUTTING'           => 'Production',
+                'SEWING'            => 'Production',
+                'SUBCON'            => 'Subcon',
+                'QA'                => 'Quality Check',
+                'HOLD'              => 'Hold',
+                'DISPATCH'          => 'Ready for Delivery',
+                'UNPAID'            => 'Delivered',
+                'DONE'              => 'Completed',
+            ];
         $stageCounts = [];
         $stageQuery = \App\Models\PrototypeSale::query();
         $deptFilter($stageQuery);
@@ -13030,8 +15363,8 @@ SQL;
 
         // ---- Open production feedbacks (not yet resolved: open + acknowledged) ----
         $fbQuery = \DB::table('production_feedbacks')->whereIn('status', ['open', 'acknowledged']);
-        if ($user && $user->isClassScoped()) {
-            $fbQuery->whereIn('sale_id', \DB::table('prototype_sales')->where('department_id', 4)->pluck('id'));
+        if ($activeDeptId) {
+            $fbQuery->whereIn('sale_id', \DB::table('prototype_sales')->where('department_id', $activeDeptId)->pluck('id'));
         }
         $openFeedbackCount = $fbQuery->count();
 
@@ -13076,8 +15409,8 @@ SQL;
         $fbSlipQ = \DB::table('freebie_slips')
             ->join('prototype_sales', 'freebie_slips.sale_id', '=', 'prototype_sales.id')
             ->where('freebie_slips.status', 'open');
-        if ($user && $user->isClassScoped()) {
-            $fbSlipQ->where('prototype_sales.department_id', 4);
+        if ($activeDeptId) {
+            $fbSlipQ->where('prototype_sales.department_id', $activeDeptId);
         }
         $backjobCount += $fbSlipQ->count();
 
@@ -13185,6 +15518,57 @@ SQL;
         $topProductNames = array_slice(array_keys($productMap), 0, 10);
         $topProductPcs = array_map(fn ($n) => $productMap[$n]['qty'], $topProductNames);
 
+        // ---- Print Production info (Andrew 2026-11-13) ----
+        // Ang iPrint/Consol sales ay may printing block sa bawat item:
+        //   printing.printType  (Dtf Print / Sublimation Print)
+        //   printing.printSizes (Logo, A4, A3, Half A4)
+        //   printing.printQty   (ilang piraso ang ipi-print)
+        //   printing.printSubtotal (halaga ng printing service)
+        // Ito ang TOTOONG information na kailangan ng print production, hindi ang
+        // garment name (na "Garment Order" lang ang label sa lahat ng iPrint sales).
+        $printTypeMap = [];   // print type => qty / orders / revenue
+        $printSizeMap = [];   // print size => qty / orders
+        $printTotalQty = 0;
+        $printTotalRevenue = 0.0;
+        $printItemsWithoutBlock = 0;
+        foreach ($prodAggSales as $pSale2) {
+            $pItems2 = $pSale2->services;
+            if (is_string($pItems2)) $pItems2 = json_decode($pItems2, true) ?: [];
+            if (!is_array($pItems2)) continue;
+            foreach ($pItems2 as $pItem2) {
+                if (!is_array($pItem2)) continue;
+                $pr = $pItem2['printing'] ?? null;
+                if (!is_array($pr) || empty($pr['printType'])) { $printItemsWithoutBlock++; continue; }
+                $pType = trim((string) $pr['printType']);
+                $pQty  = (int) ($pr['printQty'] ?? 0) ?: (int) ($pItem2['quantity'] ?? 0);
+                $pRev  = (float) ($pr['printSubtotal'] ?? 0);
+                if (!isset($printTypeMap[$pType])) $printTypeMap[$pType] = ['qty' => 0, 'revenue' => 0.0, 'saleIds' => []];
+                $printTypeMap[$pType]['qty'] += $pQty;
+                $printTypeMap[$pType]['revenue'] += $pRev;
+                $printTypeMap[$pType]['saleIds'][$pSale2->id] = true;
+                $printTotalQty += $pQty;
+                $printTotalRevenue += $pRev;
+                foreach ((array) ($pr['printSizes'] ?? []) as $pSz) {
+                    $pSz = trim((string) $pSz);
+                    if ($pSz === '') continue;
+                    if (!isset($printSizeMap[$pSz])) $printSizeMap[$pSz] = ['qty' => 0, 'orders' => []];
+                    // printQty ay para sa BUONG item, kaya hatiin sa dami ng sizes para hindi doble
+                    $szCount = max(count((array) ($pr['printSizes'] ?? [])), 1);
+                    $printSizeMap[$pSz]['qty'] += (int) round($pQty / $szCount);
+                    $printSizeMap[$pSz]['orders'][$pSale2->id] = true;
+                }
+            }
+        }
+        foreach ($printTypeMap as $t => $d) {
+            $printTypeMap[$t]['orders'] = count($d['saleIds']);
+            unset($printTypeMap[$t]['saleIds']);
+        }
+        uasort($printTypeMap, fn ($a, $b) => $b['qty'] <=> $a['qty']);
+        foreach ($printSizeMap as $s => $d) {
+            $printSizeMap[$s]['orders'] = count($d['orders']);
+        }
+        uasort($printSizeMap, fn ($a, $b) => $b['qty'] <=> $a['qty']);
+
         $isProdManager = $user && $user->isClassScoped();
 
         // ---- Released per day (Andrew 2026-09-23; rule refined 2026-10-09) ----
@@ -13217,13 +15601,16 @@ SQL;
         $releasedSaleIdsByDay = [];
         if (\Illuminate\Support\Facades\Schema::hasTable('production_stage_logs')) {
             // Candidates: sales na may DISPATCH log sa loob ng window.
+            // (2026-12-04, Andrew) RELEASE = DISPATCH **o** UNPAID. Minsan deretso QA -> UNPAID
+            // ang tagging, kaya walang DISPATCH log at dati hindi nacocount. Parehong araw
+            // ng paglabas ng order ang turing sa kanila.
             $releaseCandidateQuery = \DB::table('production_stage_logs')
                 ->join('prototype_sales', 'production_stage_logs.prototype_sale_id', '=', 'prototype_sales.id')
-                ->where('production_stage_logs.to_stage', 'DISPATCH')
+                ->whereIn('production_stage_logs.to_stage', ['DISPATCH', 'UNPAID'])
                 ->where('production_stage_logs.created_at', '>=', $relWindowStart)
                 ->where('production_stage_logs.created_at', '<=', $relWindowEnd);
-            if ($user && $user->isClassScoped()) {
-                $releaseCandidateQuery->where('prototype_sales.department_id', 4);
+            if ($activeDeptId) {
+                $releaseCandidateQuery->where('prototype_sales.department_id', $activeDeptId);
             }
             $candidateIds = $releaseCandidateQuery->pluck('production_stage_logs.prototype_sale_id')->unique()->values()->all();
 
@@ -13243,7 +15630,8 @@ SQL;
                     // hindi na mabibilang muli ang re-release/rework.
                     $firstReleaseDay = null;
                     foreach ($saleLogs as $l) {
-                        if ($l->to_stage !== 'DISPATCH') { continue; }
+                        // (2026-12-04, Andrew) DISPATCH o UNPAID — alinman ang mauna.
+                        if (!in_array($l->to_stage, ['DISPATCH', 'UNPAID'], true)) { continue; }
                         $tagDay = \Illuminate\Support\Carbon::parse($l->created_at);
                         $dayEnd = $tagDay->copy()->endOfDay();
                         $stageAtEnd = null;
@@ -13335,8 +15723,8 @@ SQL;
                 ->join('prototype_sales', 'production_stage_logs.prototype_sale_id', '=', 'prototype_sales.id')
                 ->whereIn('production_stage_logs.to_stage', ['PRINTING', 'PRESSING'])
                 ->where('production_stage_logs.created_at', '>=', now()->subDays(13)->startOfDay());
-            if ($user && $user->isClassScoped()) {
-                $fpCandidateQuery->where('prototype_sales.department_id', 4);
+            if ($activeDeptId) {
+                $fpCandidateQuery->where('prototype_sales.department_id', $activeDeptId);
             }
             $fpCandidateIds = $fpCandidateQuery->pluck('production_stage_logs.prototype_sale_id')->unique()->values()->all();
 
@@ -13353,8 +15741,11 @@ SQL;
                     foreach ($saleLogs as $l) {
                         $target = $l->to_stage;
                         if ($target !== 'PRINTING' && $target !== 'PRESSING') { continue; }
-                        // PRINTED = kailangan galing PRINTING (Printing -> PRESSING transition).
-                        if ($target === 'PRESSING' && $l->from_stage !== 'PRINTING') { continue; }
+                        // JUMP TAGGING (Andrew 2026-11-20): hindi kailangang dumaan sa
+                        // PRINTING bago ma-count na PRINTED. Kahit tumalon ang tagging
+                        // (FOR FORMAT -> PRESSING, o FOR FORMAT -> CUTTING/SEWING/QA/DISPATCH/
+                        // DONE), ituturing pa rin na dumaan sa printing. Kaya tinanggal ang
+                        // dating `from_stage !== 'PRINTING'` na hadlang.
                         if ($target === 'PRINTING' && $firstFormatted !== null) { continue; }
                         if ($target === 'PRESSING' && $firstPrinted !== null) { continue; }
                         $tagDay = \Illuminate\Support\Carbon::parse($l->created_at);
@@ -13366,6 +15757,8 @@ SQL;
                         }
                         $needIdx = $fpStageIdx[$target] ?? 99;
                         $endIdx  = $fpStageIdx[$stageAtEnd] ?? -1;
+                        // Revert guard: kapag sa end of day ay BUMALIK pababa sa ilalim ng
+                        // stage na ni-tag (hal. PRINTING -> FOR FORMAT), hindi counted.
                         if ($endIdx >= $needIdx) {
                             if ($target === 'PRINTING') { $firstFormatted = $tagDay->format('Y-m-d'); }
                             else { $firstPrinted = $tagDay->format('Y-m-d'); }
@@ -13432,9 +15825,21 @@ SQL;
         $printedTotal14 = array_sum($printedCounts);
         $printedPcsTotal14 = array_sum($printedPcsCounts);
 
+        // Average per day (Andrew 2026-11-22) — parehong base sa Released:
+        // huwag isama ang SUNDAY (walang trabaho) para hindi bumaba ang average.
+        $fpDayCount = 0;
+        foreach ($formattedByDay as $dKey => $_) {
+            if (\Illuminate\Support\Carbon::parse($dKey)->dayOfWeek === 0) { continue; }
+            $fpDayCount++;
+        }
+        $formattedAvgPerDay    = $fpDayCount > 0 ? round($formattedTotal14 / $fpDayCount, 1) : 0;
+        $formattedPcsAvgPerDay = $fpDayCount > 0 ? round($formattedPcsTotal14 / $fpDayCount, 1) : 0;
+        $printedAvgPerDay      = $fpDayCount > 0 ? round($printedTotal14 / $fpDayCount, 1) : 0;
+        $printedPcsAvgPerDay   = $fpDayCount > 0 ? round($printedPcsTotal14 / $fpDayCount, 1) : 0;
+
         // ---- Stage Timing (Andrew 2026-09-18): gaano katagal ang bawat production stage ----
         // Read-only mula sa ga_assignment_logs; exclusive sa dept scope (Class=4) para sa prod manager.
-        $stageDeptId = $isProdManager ? 4 : null;
+        $stageDeptId = $activeDeptId ?: ($isProdManager ? 4 : null);
         $stageTiming = \App\Services\ProductionStageTimingService::stageAverages($stageDeptId);
 
         return view('production.tracking', compact(
@@ -13443,6 +15848,7 @@ SQL;
             'stageCounts', 'delayedCount', 'prioCount', 'dueCount', 'upcomingDue', 'overdueDue',
             'openFeedbackCount', 'backjobCount', 'pendingChanges', 'pendingAddons',
             'recentSales', 'isProdManager', 'filters',
+            'allowedDepts', 'activeDept', 'deptLabels', 'deptLocked',
             'trendLabels', 'trendOrders', 'trendRevenue',
             'pieLabels', 'pieValues', 'pieColors',
             'stageLabels', 'stageValues',
@@ -13453,7 +15859,9 @@ SQL;
             'formattedToday', 'formattedYesterday', 'formattedPcsToday', 'printedToday', 'printedPcsToday', 'printedYesterday',
             'fpLabels', 'formattedCounts', 'formattedPcsCounts', 'printedCounts', 'printedPcsCounts',
             'formattedTotal14', 'formattedPcsTotal14', 'printedTotal14', 'printedPcsTotal14',
+            'formattedAvgPerDay', 'formattedPcsAvgPerDay', 'printedAvgPerDay', 'printedPcsAvgPerDay', 'fpDayCount',
             'stageTiming'
+            , 'isPrintDept', 'printTypeMap', 'printSizeMap', 'printTotalQty', 'printTotalRevenue', 'printItemsWithoutBlock'
         ));
     }
 
@@ -14307,10 +16715,13 @@ SQL;
             return response()->json(['success' => false, 'message' => 'Sale not found.'], 404);
         }
 
-        // Class Production Manager: only Class department sales (department_id = 4)
+        // Dept scope (Andrew 2026-11-08): Class manager → Class; iPrint/Consol manager → sariling dept
         $user = auth()->user();
-        if ($user && $user->isClassScoped() && (int) $sale->department_id !== 4) {
-            abort(403, 'Class department only.');
+        if ($user) {
+            $__nDept = $user->scopedDepartmentId();
+            if ($__nDept && (int) $sale->department_id !== $__nDept) {
+                abort(403, 'Unauthorized — sariling department lang.');
+            }
         }
 
         $agentId = $sale->sales_agent_id;

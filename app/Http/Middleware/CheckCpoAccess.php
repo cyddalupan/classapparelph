@@ -41,7 +41,8 @@ class CheckCpoAccess
         'finance.dashboard', 'finance.expenses', 'finance.sales', 'finance.reports',
 
         // Sales pages NOT in CPO nav (kanban, manager list, full sales dashboard, delays, etc.)
-        'sales.prototype.kanban', 'sales.prototype.list',
+        // Andrew 2026-11-13: kanban OPEN na sa CPO/CMO (Jemel, Lastima) — read-only slips.
+        'sales.prototype.list',
         'sales.prototype.delays', 'sales.prototype.delay-review',
         'sales.prototype.archived', 'sales.prototype.archive', 'sales.prototype.restore',
         'sales.prototype.edit-items', 'sales.prototype.submit-change',

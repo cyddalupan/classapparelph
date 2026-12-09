@@ -297,7 +297,20 @@
                 <!-- Navigation Menu -->
                 <nav class="sidebar-nav">
                     <!-- Main Navigation -->
+                    @if(Auth::user()->isQueueSlideshowOnly())
+                    {{-- (2026-12-02, Andrew) Warehouse TV account: slideshow link lang. --}}
                     <div class="nav-section">
+                        <div class="nav-section-title">Main</div>
+                        <a href="{{ route('production.queue-slideshow', ['per' => 9, 'sec' => 7]) }}" class="nav-item {{ request()->routeIs('production.queue-slideshow*') ? 'active' : '' }}">
+                            <i class="fas fa-tv"></i>
+                            <span class="nav-text">Production Slideshow</span>
+                        </a>
+                        <a href="{{ route('production.queue-list') }}" class="nav-item {{ request()->routeIs('production.queue-list') ? 'active' : '' }}">
+                            <i class="fas fa-list-ol"></i>
+                            <span class="nav-text">Queue List</span>
+                        </a>
+                    </div>
+                    @else                <div class="nav-section">
                         <div class="nav-section-title">Main</div>
                         @php $isBoardMember = str_contains(strtoupper(Auth::user()->position ?? ''), 'BOARD MEMBER'); @endphp
                         @if($isBoardMember)
@@ -319,6 +332,7 @@
                         </a>
                         @endif
                     </div>
+
 
                     @auth
                     @if(Auth::user()->isProdManager())
@@ -342,10 +356,6 @@
                             <i class="fas fa-clipboard-list"></i>
                             <span class="nav-text">GA Job List</span>
                             @if(($navCountGa ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#0891b2;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountGa }}</span>@endif
-                        </a>
-                        <a href="{{ route('sales.prototype.priority-slideshow') }}" class="nav-item {{ request()->routeIs('sales.prototype.priority-slideshow*') ? 'active' : '' }}">
-                            <i class="fas fa-play-circle"></i>
-                            <span class="nav-text">Priority Slideshow</span>
                         </a>
                         <a href="{{ route('sales.prototype.calendar') }}" class="nav-item {{ request()->routeIs('sales.prototype.calendar') ? 'active' : '' }}">
                             <i class="fas fa-calendar-alt"></i>
@@ -454,6 +464,43 @@
                         @include('partials.nav-layout-job', ['ljRouteName' => 'sales.layout-jobs', 'ljRouteIs' => 'sales.layout-jobs*', 'ljLabel' => 'Layout Job'])
                     </div>
                     @endif
+                    {{-- (2026-12-03, Andrew) iPrint/Consol Manager (extra_roles) — hindi full prod
+                         manager, kaya sariling section: Kanban + Manager List (sariling dept lang). --}}
+                    @if(Auth::user()->isDeptManager() && !Auth::user()->isProdManager())
+                    <div class="nav-section">
+                        <div class="nav-section-title">Production · {{ Auth::user()->department }}</div>
+                        <a href="{{ route('sales.prototype.kanban') }}" class="nav-item {{ request()->routeIs('sales.prototype.kanban') ? 'active' : '' }}">
+                            <i class="fas fa-columns"></i>
+                            <span class="nav-text">Kanban Board</span>
+                        </a>
+                        <a href="{{ route('sales.prototype.list') }}" class="nav-item {{ request()->routeIs('sales.prototype.list') ? 'active' : '' }}">
+                            <i class="fas fa-list"></i>
+                            <span class="nav-text">Manager List</span>
+                        </a>
+                        <a href="{{ route('sales.prototype.ga-order-list') }}" class="nav-item {{ request()->routeIs('sales.prototype.ga-order-list') ? 'active' : '' }}">
+                            <i class="fas fa-clipboard-list"></i>
+                            <span class="nav-text">GA Job List</span>
+                            @if(($navCountGa ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#0891b2;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountGa }}</span>@endif
+                        </a>
+                    </div>
+                    <div class="nav-section">
+                        <div class="nav-section-title">Manager Order List</div>
+                        <a href="{{ route('sales.prototype.backjobs') }}" class="nav-item {{ request()->routeIs('sales.prototype.backjobs') ? 'active' : '' }}">
+                            <i class="fas fa-tools"></i>
+                            <span class="nav-text">Backjob List</span>
+                            @if(($navCountBj ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#6d28d9;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountBj }}</span>@endif
+                        </a>
+                        <a href="{{ route('sales.prototype.production-feedback.list') }}" class="nav-item {{ request()->routeIs('sales.prototype.production-feedback*') ? 'active' : '' }}">
+                            <i class="fas fa-comment-dots"></i>
+                            <span class="nav-text">Production Feedback</span>
+                        </a>
+                        <a href="{{ route('sales.prototype.addon.all-pending') }}" class="nav-item {{ request()->routeIs('sales.prototype.addon.*') ? 'active' : '' }}">
+                            <i class="fas fa-plus-circle"></i>
+                            <span class="nav-text">Add-on Requests</span>
+                            @if(($navCountAddon ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#0891b2;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountAddon }}</span>@endif
+                        </a>
+                    </div>
+                    @endif
                     @if(Auth::user()->isTrimmerQa())
                     <!-- Trimmer/QA Navigation (Andrew 2026-10-21) -->
                     <div class="nav-section">
@@ -544,6 +591,15 @@
                             <i class="fas fa-clipboard-check"></i>
                             <span class="nav-text">Close-out Review</span>
                             @if(($navCountCloseout ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#4f46e5;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountCloseout }}</span>@endif
+                        </a>
+                        @endif
+                        {{-- (2026-12-08, Andrew) Bagong nav: pending replacement requests (read-only list).
+                             Admin lang — parehong gate ng pahina (replacementApprovals). --}}
+                        @if(auth()->user() && auth()->user()->isAdmin())
+                        <a href="{{ route('sales.prototype.replacement-approvals') }}" class="nav-item {{ request()->routeIs('sales.prototype.replacement-approvals') ? 'active' : '' }}">
+                            <i class="fas fa-recycle"></i>
+                            <span class="nav-text">Replacement Approvals</span>
+                            @if(($navCountReplacement ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#dc2626;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountReplacement }}</span>@endif
                         </a>
                         @endif
                         @endif
@@ -749,6 +805,15 @@
                             <i class="fas fa-clipboard-check"></i>
                             <span class="nav-text">Close-out Review</span>
                             @if(($navCountCloseout ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#4f46e5;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountCloseout }}</span>@endif
+                        </a>
+                        @endif
+                        {{-- (2026-12-08, Andrew) Bagong nav: pending replacement requests (read-only list).
+                             Admin lang — parehong gate ng pahina (replacementApprovals). --}}
+                        @if(auth()->user() && auth()->user()->isAdmin())
+                        <a href="{{ route('sales.prototype.replacement-approvals') }}" class="nav-item {{ request()->routeIs('sales.prototype.replacement-approvals') ? 'active' : '' }}">
+                            <i class="fas fa-recycle"></i>
+                            <span class="nav-text">Replacement Approvals</span>
+                            @if(($navCountReplacement ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#dc2626;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountReplacement }}</span>@endif
                         </a>
                         @endif
                         @endif
@@ -1070,6 +1135,24 @@
                             <span class="nav-text">System Settings</span>
                         </a>
                     </div>
+                    {{-- (2026-12-03, Andrew) TV Production Queue — ADMIN ONLY.
+                         Walang ibang role (prod_manager/GA/QA) ang makakakita nito sa nav.
+                         Ang pages mismo ay may sariling controller gate. --}}
+                    <div class="nav-section{{ $navDemoHide ? ' nav-demo-hidden' : '' }}">
+                        <div class="nav-section-title">TV Queue</div>
+                        <a href="{{ route('production.queue-slideshow', ['per' => 9, 'sec' => 7]) }}" class="nav-item {{ request()->routeIs('production.queue-slideshow*') ? 'active' : '' }}">
+                            <i class="fas fa-tv"></i>
+                            <span class="nav-text">Queue Slideshow</span>
+                        </a>
+                        <a href="{{ route('production.queue-list') }}" class="nav-item {{ request()->routeIs('production.queue-list') ? 'active' : '' }}">
+                            <i class="fas fa-list-ol"></i>
+                            <span class="nav-text">Queue List</span>
+                        </a>
+                        <a href="{{ route('sales.prototype.priority-slideshow') }}" class="nav-item {{ request()->routeIs('sales.prototype.priority-slideshow*') ? 'active' : '' }}">
+                            <i class="fas fa-play-circle"></i>
+                            <span class="nav-text">Priority Slideshow</span>
+                        </a>
+                    </div>
                     @endif
                     @endif
                     @endif
@@ -1103,7 +1186,8 @@
                         </a>
                     </div>
                     @endauth
-                </nav>
+                                    @endif  {{-- /Warehouse TV --}}
+</nav>
 
                 <!-- Sidebar Footer -->
                 <div class="sidebar-footer">
