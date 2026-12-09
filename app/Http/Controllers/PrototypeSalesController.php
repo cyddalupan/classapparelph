@@ -7031,6 +7031,28 @@ $services = json_decode($sale->services, true);
 
         $sales = $query->orderBy('sales_agent_name')->orderBy('id')->get();
 
+        // (2026-12-09, Andrew) "Naka-tag na ganito katagal" — gaano na katagal nasa
+        // DISPATCH o UNPAID ang order. Pinagmulan: production_stage_logs (to_stage =
+        // kasalukuyang stage, pinakahuling entry). Read-only; walang isinusulat.
+        $stageSince = [];
+        $__dispatchUnpaidIds = $sales
+            ->filter(fn ($s) => in_array((string) $s->production_stage, ['DISPATCH', 'UNPAID'], true))
+            ->pluck('id');
+        if ($__dispatchUnpaidIds->isNotEmpty()) {
+            $__logs = \DB::table('production_stage_logs')
+                ->whereIn('prototype_sale_id', $__dispatchUnpaidIds)
+                ->whereIn('to_stage', ['DISPATCH', 'UNPAID'])
+                ->orderBy('id')
+                ->get(['prototype_sale_id', 'to_stage', 'created_at']);
+            $__stageOfSale = $sales->pluck('production_stage', 'id');
+            foreach ($__logs as $__l) {
+                // Pinakabagong log lang na tumutugma sa kasalukuyang stage ang itinatabi.
+                if ((string) $__l->to_stage === (string) ($__stageOfSale[$__l->prototype_sale_id] ?? '')) {
+                    $stageSince[$__l->prototype_sale_id] = $__l->created_at;
+                }
+            }
+        }
+
         $rows = [];
         $running = ['total' => 0.0, 'pending' => 0.0, 'verified' => 0.0, 'unpaid' => 0.0, 'pieces' => 0];
         foreach ($sales as $s) {
@@ -7056,6 +7078,11 @@ $services = json_decode($sale->services, true);
                 // (2026-11-27, Andrew) Production status column — hiwalay sa Stage.
                 // Dito makikita kung DISPATCH o UNPAID ang tag ng order.
                 'prod_status' => $s->production_stage ?: (strtoupper((string) ($s->kanban_status ?? '')) ?: '—'),
+                // (2026-12-09, Andrew) Gaano na katagal naka-tag (DISPATCH / UNPAID).
+                'stage_since'  => $stageSince[$s->id] ?? null,
+                'stage_days'   => isset($stageSince[$s->id])
+                    ? max(0, (int) floor((time() - strtotime((string) $stageSince[$s->id])) / 86400))
+                    : null,
                 'stage'     => $s->production_stage ?: ($s->kanban_status ?? ''),
                 'total'     => $total,
                 'pending'   => $pending,
@@ -7109,6 +7136,8 @@ $services = json_decode($sale->services, true);
                     . ' | ' . $r['number']
                     . ' | ' . ($r['shop'] ?? '—')
                     . ' | ' . ($r['prod_status'] ?? '—')
+                    . (isset($r['stage_days']) && $r['stage_days'] !== null
+                        ? ' (' . (int) $r['stage_days'] . 'd naka-tag)' : '')
                     . ' | ' . (int) ($r['pieces'] ?? 0)
                     . ' | Total ₱' . number_format($r['total'], 2)
                     . ' | Pending ₱' . number_format($r['pending'], 2)

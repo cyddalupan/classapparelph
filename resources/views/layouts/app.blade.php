@@ -602,6 +602,16 @@
                             @if(($navCountReplacement ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#dc2626;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountReplacement }}</span>@endif
                         </a>
                         @endif
+                        {{-- (2026-12-09, Andrew) BAGONG link: Singil / Collections.
+                             Pareho ng /sales/prototype/pending-payment, may dagdag na
+                             "gaano na katagal naka-tag" (DISPATCH / UNPAID). Read-only. --}}
+                        @if(auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isCoo() || auth()->user()->isManager() || auth()->user()->isClassScoped()))
+                        <a href="{{ route('sales.prototype.pending-payment') }}" class="nav-item {{ request()->routeIs('sales.prototype.pending-payment') ? 'active' : '' }}">
+                            <i class="fas fa-hand-holding-usd"></i>
+                            <span class="nav-text">Collections (Singilan)</span>
+                            @if(($navCountCollect ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#0d9488;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountCollect }}</span>@endif
+                        </a>
+                        @endif
                         @endif
                         <a href="{{ route('sales.prototype.calendar') }}" class="nav-item {{ request()->routeIs('sales.prototype.calendar') ? 'active' : '' }}">
                             <i class="fas fa-calendar-alt"></i>
@@ -814,6 +824,16 @@
                             <i class="fas fa-recycle"></i>
                             <span class="nav-text">Replacement Approvals</span>
                             @if(($navCountReplacement ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#dc2626;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountReplacement }}</span>@endif
+                        </a>
+                        @endif
+                        {{-- (2026-12-09, Andrew) BAGONG link: Singil / Collections.
+                             Pareho ng /sales/prototype/pending-payment, may dagdag na
+                             "gaano na katagal naka-tag" (DISPATCH / UNPAID). Read-only. --}}
+                        @if(auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isCoo() || auth()->user()->isManager() || auth()->user()->isClassScoped()))
+                        <a href="{{ route('sales.prototype.pending-payment') }}" class="nav-item {{ request()->routeIs('sales.prototype.pending-payment') ? 'active' : '' }}">
+                            <i class="fas fa-hand-holding-usd"></i>
+                            <span class="nav-text">Collections (Singilan)</span>
+                            @if(($navCountCollect ?? 0) > 0)<span style="margin-left:auto;font-size:10px;font-weight:700;background:#0d9488;color:#fff;padding:1px 7px;border-radius:10px;">{{ $navCountCollect }}</span>@endif
                         </a>
                         @endif
                         @endif

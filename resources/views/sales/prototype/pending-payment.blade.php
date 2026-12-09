@@ -27,6 +27,12 @@
     .pp-agent-head .sub { margin-left: auto; font-size: .78rem; font-weight: 600; }
     .pp-agent-head .sub .u { color: #fecaca; }
 
+    /* (2026-12-09, Andrew) Tagal na naka-DISPATCH / UNPAID — read-only badge. */
+    .pp-age { display:inline-block; font-size:.68rem; font-weight:700; padding:1px 7px;
+        border-radius:20px; white-space:nowrap; line-height:1.5; border:1px solid transparent; }
+    .pp-age.a-cool { background:#f1f5f9; color:#475569; border-color:#e2e8f0; }
+    .pp-age.a-warm { background:#fef3c7; color:#92400e; border-color:#fde68a; }
+    .pp-age.a-hot  { background:#fee2e2; color:#991b1b; border-color:#fecaca; }
     table.pp-tbl { width: 100%; border-collapse: collapse; font-size: .84rem; }
     table.pp-tbl th { background: #f8fafc; color: #475569; text-align: left; padding: 9px 14px; font-weight: 700; font-size: .72rem; text-transform: uppercase; letter-spacing: .03em; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
     table.pp-tbl th.num, table.pp-tbl td.num { text-align: right; white-space: nowrap; }
@@ -212,6 +218,17 @@
                                     @elseif($ps === 'DISPATCH') background:#dcfce7;color:#166534;
                                     @else background:#eef2ff;color:#4338ca; @endif
                                 ">{{ $ps }}</span>
+                                {{-- (2026-12-09, Andrew) Gaano na katagal naka-DISPATCH/UNPAID.
+                                     Read-only: galing sa production_stage_logs; walang binabago. --}}
+                                @if(isset($r['stage_days']) && $r['stage_days'] !== null)
+                                    @php $__d = (int) $r['stage_days']; @endphp
+                                    <div style="margin-top:3px;">
+                                        <span class="pp-age {{ $__d >= 30 ? 'a-hot' : ($__d >= 14 ? 'a-warm' : 'a-cool') }}"
+                                              title="Naka-tag {{ $ps }} simula {{ $r['stage_since'] }}">
+                                            &#9201; {{ $__d }} araw naka-{{ $ps }}
+                                        </span>
+                                    </div>
+                                @endif
                             </td>
                             <td class="num">{{ number_format((int) ($r['pieces'] ?? 0)) }}</td>
                             @if(($filters['scope'] ?? 'dispatch') === 'all')

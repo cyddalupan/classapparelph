@@ -80,6 +80,7 @@ class NotificationComposer
             'navCountPaymentReview' => 0,
             'navCountCloseout' => 0,
             'navCountReplacement' => 0,
+            'navCountCollect' => 0,
             'navCountRejected' => 0,
             'navCountAgentDelay' => 0,
             'navCountSetTime' => 0,
@@ -260,6 +261,13 @@ class NotificationComposer
                 ->where('replacement_status', 'pending')->count();
         }
 
+        // 💰 Collections (Singilan) — DISPATCH + UNPAID orders na may balanse pa.
+        // (2026-12-09, Andrew) Read-only count; parehong basehan ng pendingPayment()
+        // scope=dispatch (DISPATCH + UNPAID, may natitirang unpaid).
+        if ($user->isAdmin() || $user->isCoo() || $user->isManager() || $user->isClassScoped()) {
+            $counts['navCountCollect'] = $this->collectiblesCount($user);
+        }
+
         // ♻️ Rejected & Cancelled — cancelled sales + rejected changes + rejected add-ons
         if ($isManager || $isCoo) {
             $counts['navCountRejected'] = $this->rejectedCancelledCount();
@@ -421,6 +429,43 @@ class NotificationComposer
      * Cancelled sales + rejected change requests + rejected add-on requests
      * (mirrors PrototypeSalesController::rejectedCancelledPage()).
      */
+    /**
+     * (2026-12-09, Andrew) Bilang ng DISPATCH + UNPAID orders na may balanse pa —
+     * parehong basehan ng PendingPayment (scope=dispatch). Read-only.
+     */
+    private function collectiblesCount($user): int
+    {
+        $q = DB::table('prototype_sales')->whereNull('archived_at')
+            ->whereIn('production_stage', ['DISPATCH', 'UNPAID']);
+        if ($user->isClassScoped()) {
+            $q->where('department_id', 4);
+        }
+        if (!$user->isAdmin() && !$user->isCoo() && !$user->isManager() && !$user->isClassScoped()) {
+            $q->where('sales_agent_id', $user->id);
+        }
+        $ids = (clone $q)->pluck('id');
+        if ($ids->isEmpty()) {
+            return 0;
+        }
+        $verified = ['verified', 'down_payment_verified', 'additional_payment_verified', 'full_payment_verified'];
+        $paid = DB::table('prototype_payments')->whereIn('prototype_sale_id', $ids)
+            ->whereIn('payment_status', $verified)
+            ->groupBy('prototype_sale_id')->selectRaw('prototype_sale_id, SUM(amount) a')
+            ->pluck('a', 'prototype_sale_id');
+        $withPay = DB::table('prototype_payments')->whereIn('prototype_sale_id', $ids)
+            ->distinct()->pluck('prototype_sale_id')->flip();
+        $n = 0;
+        foreach (DB::table('prototype_sales')->whereIn('id', $ids)
+                     ->get(['id', 'total_amount', 'deposit_paid', 'review_settled_amount']) as $s) {
+            $p = $withPay->has($s->id) ? (float) ($paid[$s->id] ?? 0) : (float) ($s->deposit_paid ?? 0);
+            $due = (float) $s->total_amount - $p - (float) ($s->review_settled_amount ?? 0);
+            if ($due > 0.009) {
+                $n++;
+            }
+        }
+        return $n;
+    }
+
     private function rejectedCancelledCount(): int
     {
         $n = PrototypeSale::where('status', 'cancelled')->whereNull('archived_at')->count();
