@@ -604,8 +604,9 @@
                         @endif
                         {{-- (2026-12-09, Andrew) BAGONG link: Singil / Collections.
                              Pareho ng /sales/prototype/pending-payment, may dagdag na
-                             "gaano na katagal naka-tag" (DISPATCH / UNPAID). Read-only. --}}
-                        @if(auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isCoo() || auth()->user()->isManager() || auth()->user()->isClassScoped()))
+                             "gaano na katagal naka-tag" (DISPATCH / UNPAID). Read-only.
+                             (2026-12-09) TRIAL: si Andrew (user #1) lang muna ang may access. --}}
+                        @if(auth()->check() && (int) auth()->id() === 1)
                         <a href="{{ route('sales.prototype.pending-payment') }}" class="nav-item {{ request()->routeIs('sales.prototype.pending-payment') ? 'active' : '' }}">
                             <i class="fas fa-hand-holding-usd"></i>
                             <span class="nav-text">Collections (Singilan)</span>
@@ -828,8 +829,9 @@
                         @endif
                         {{-- (2026-12-09, Andrew) BAGONG link: Singil / Collections.
                              Pareho ng /sales/prototype/pending-payment, may dagdag na
-                             "gaano na katagal naka-tag" (DISPATCH / UNPAID). Read-only. --}}
-                        @if(auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isCoo() || auth()->user()->isManager() || auth()->user()->isClassScoped()))
+                             "gaano na katagal naka-tag" (DISPATCH / UNPAID). Read-only.
+                             (2026-12-09) TRIAL: si Andrew (user #1) lang muna ang may access. --}}
+                        @if(auth()->check() && (int) auth()->id() === 1)
                         <a href="{{ route('sales.prototype.pending-payment') }}" class="nav-item {{ request()->routeIs('sales.prototype.pending-payment') ? 'active' : '' }}">
                             <i class="fas fa-hand-holding-usd"></i>
                             <span class="nav-text">Collections (Singilan)</span>

@@ -689,8 +689,10 @@
             <a href="{{ $__ipcMgr ? '#' : request()->fullUrlWithQuery(['stage' => 'HOLD']) }}" class="btn" id="onHoldBtn" style="background:#64748b;color:#fff;" @class(['ipc-disabled' => $__ipcMgr]) @if($__ipcMgr) aria-disabled="true" tabindex="-1" onclick="return false;" @endif title="{{ $__ipcMgr ? $__greyTitle : 'Mga project na naka-HOLD — i-click para i-filter ang listahan' }}">
                 ⏸️ On Hold @if(($holdCount ?? 0) > 0)<span class="badge ms-1" style="background:#fff;color:#64748b;">{{ $holdCount ?? 0 }}</span>@endif
             </a>
-            @if(!(auth()->user() && auth()->user()->isProdManager()))
-            <a href="{{ $__ipcMgr ? '#' : route('sales.prototype.pending-payment') }}" class="btn btn-new-order" style="background:linear-gradient(135deg,#b45309 0%,#f59e0b 100%);" @class(['ipc-disabled' => $__ipcMgr]) @if($__ipcMgr) aria-disabled="true" tabindex="-1" onclick="return false;" @endif title="{{ $__ipcMgr ? $__greyTitle : 'Mga DISPATCH order na may pending payment — naka-group per agent. Ipa-attach ang payment at ipa-sagot ang notification.' }}">💳 Pending Payment</a>
+            {{-- (2026-12-09, Andrew) TRIAL: si Andrew (user #1) lang muna ang may access
+                 sa Pending Payment — tinanggal sa Manager List para sa iba pang user. --}}
+            @if(!(auth()->user() && auth()->user()->isProdManager()) && auth()->check() && (int) auth()->id() === 1)
+            <a href="{{ route('sales.prototype.pending-payment') }}" class="btn btn-new-order" style="background:linear-gradient(135deg,#b45309 0%,#f59e0b 100%);" title="Mga DISPATCH order na may pending payment — naka-group per agent. Ipa-attach ang payment at ipa-sagot ang notification.">💳 Pending Payment</a>
             @endif
             @if(isset($totalPending) && $totalPending > 0)
                 <button class="btn btn-pending-hdr" id="pendingToggleBtn" onclick="showPendingModal()" style="position:relative;">

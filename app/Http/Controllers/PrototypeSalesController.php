@@ -6863,6 +6863,14 @@ $services = json_decode($sale->services, true);
     {
         $user = auth()->user();
 
+        // (2026-12-09, Andrew) TRIAL — si Andrew (user #1) lang muna ang may access
+        // sa Pending Payment / Collections. Ibang user: 403 (hindi redirect, para
+        // malinaw na hindi lang nakatago ang link). Alisin lang ang block na ito
+        // kapag ibibigay na sa iba.
+        if (!$user || (int) $user->id !== 1) {
+            abort(403, 'Pending Payment / Collections ay para kay Andrew muna ngayon.');
+        }
+
         // "dispatch" = naka-tag na DISPATCH (default, dati). "all" = lahat ng may
         // balanse (potential collectibles, kahit anong stage) — Andrew 2026-10-15.
         // (2026-11-27, Andrew) Bagong scope sa GITNA: "inprod" = nasa production pa

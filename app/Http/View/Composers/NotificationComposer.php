@@ -264,7 +264,9 @@ class NotificationComposer
         // 💰 Collections (Singilan) — DISPATCH + UNPAID orders na may balanse pa.
         // (2026-12-09, Andrew) Read-only count; parehong basehan ng pendingPayment()
         // scope=dispatch (DISPATCH + UNPAID, may natitirang unpaid).
-        if ($user->isAdmin() || $user->isCoo() || $user->isManager() || $user->isClassScoped()) {
+        // (2026-12-09) TRIAL: user #1 (Andrew) lang ang may access — kaya siya lang
+        // din ang kino-compute para walang extra query para sa ibang user.
+        if ((int) $user->id === 1) {
             $counts['navCountCollect'] = $this->collectiblesCount($user);
         }
 
