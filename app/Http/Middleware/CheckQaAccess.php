@@ -148,6 +148,13 @@ class CheckQaAccess
         'sales.prototype.freebie.done',
         'sales.prototype.freebie.check',
 
+        // Replacement — QA (Mary Ann #31) got "Unauthorized access" sa sale page
+        // kapag ginagamit ang replacement. Nasa `allowedRoutes` lang dapat ang
+        // route names; ang `sales.prototype.show` ay kasama na pero ang POST
+        // routes ay hiwalay na entries. (2026-12-10, Andrew)
+        'sales.prototype.replacement.lookup',
+        'sales.prototype.replacement.request',
+
         // Damage Reports — QA/Sales Agent can FILE + manage their own/reported damage reports
         // (same self-service set as the Prod Manager fix). Reviewer-only routes
         // (damage.review / damage.resolve / damage.dismiss) are EXCLUDED — the
