@@ -72,6 +72,10 @@
     .pp-scope { display: inline-flex; border: 1px solid #cbd5e1; border-radius: 9px; overflow: hidden; }
     .pp-scope a { padding: 7px 14px; font-size: .8rem; font-weight: 600; color: #475569; text-decoration: none; background: #fff; }
     .pp-scope a.on { background: #4f46e5; color: #fff; }
+    .pp-scope .pp-tab { padding: 7px 14px; font-size: .8rem; font-weight: 600; color: #475569; background: #fff; font-family: inherit; }
+    .pp-scope .pp-tab.on { background: #4f46e5; color: #fff; }
+    .pp-scope .pp-tab:hover { background: #eef2ff; }
+    .pp-scope .pp-tab.on:hover { background: #4f46e5; }
 </style>
 @endpush
 
@@ -120,14 +124,21 @@
         <div class="fld">
             <label>Scope</label>
             <div class="pp-scope">
-                <a href="{{ url()->current() }}?scope=dispatch" class="{{ $scope === 'dispatch' ? 'on' : '' }}">Naka-tag na DISPATCH</a>
+                <button type="submit" name="scope" value="dispatch" class="pp-tab {{ $scope === 'dispatch' ? 'on' : '' }}" style="border:none;cursor:pointer;">Naka-tag na DISPATCH</button>
                 {{-- (2026-11-27, Andrew) Nasa production pa: HOLD, FOR SAMPLE, FOR APPROVAL,
                      FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA --}}
-                <a href="{{ url()->current() }}?scope=inprod" class="{{ $scope === 'inprod' ? 'on' : '' }}" title="HOLD, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA">Nasa Production (HOLD → QA)</a>
-                <a href="{{ url()->current() }}?scope=all" class="{{ $scope === 'all' ? 'on' : '' }}">Lahat ng may balanse</a>
+                <button type="submit" name="scope" value="inprod" class="pp-tab {{ $scope === 'inprod' ? 'on' : '' }}" style="border:none;cursor:pointer;" title="HOLD, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA">Nasa Production (HOLD → QA)</button>
+                <button type="submit" name="scope" value="all" class="pp-tab {{ $scope === 'all' ? 'on' : '' }}" style="border:none;cursor:pointer;">Lahat ng may balanse</button>
             </div>
         </div>
-        <input type="hidden" name="scope" value="{{ $scope }}">
+        {{-- (2026-12-11, Andrew) Scope DAPAT kasama sa submit. Dati hidden input lang,
+             at ang "I-filter" button ay nagre-reset pabalik sa dispatch kaya parang
+             hindi nagfi-filter ang mga tab. Ngayon: hidden input + piliin muli ang
+             scope tab sa loob ng form para dumaan ang tamang scope. --}}
+        {{-- Walang hidden "scope" input: kung meron, dalawa ang ipapadala (hidden +
+             scope button) at magulo. Ang scope tab buttons ang nagdadala ng value;
+             ang "I-filter" button ay nagdadagdag ng scope sa pamamagitan ng JS. --}}
+        <input type="hidden" name="pp_scope_fallback" id="ppScopeFallback" value="{{ $scope }}">
         <div class="fld">
             <label>Agent</label>
             <select name="agent_id">
@@ -169,7 +180,7 @@
         <div class="fld">
             <label>&nbsp;</label>
             <div style="display:flex;gap:8px;">
-                <button type="submit" class="btn-go">🔎 I-filter</button>
+                <button type="submit" class="btn-go" onclick="var f=this.form; if(!f.querySelector('button[name=scope]:focus')){var i=document.createElement('input');i.type='hidden';i.name='scope';i.value=document.getElementById('ppScopeFallback').value;f.appendChild(i);}">🔎 I-filter</button>
                 <a href="{{ url()->current() }}?scope={{ $scope }}" class="btn-reset">Reset</a>
             </div>
         </div>
@@ -230,9 +241,11 @@
                                 @if(isset($r['stage_days']) && $r['stage_days'] !== null)
                                     @php $__d = (int) $r['stage_days']; @endphp
                                     <div style="margin-top:3px;">
+                                        {{-- (2026-12-11, Andrew) Kapag hindi DISPATCH/UNPAID, ang
+                                             kasalukuyang stage (HOLD / PRINTING / QA…) ang ilalagay. --}}
                                         <span class="pp-age {{ $__d >= 30 ? 'a-hot' : ($__d >= 14 ? 'a-warm' : 'a-cool') }}"
                                               title="Naka-tag {{ $ps }} simula {{ $r['stage_since'] }}">
-                                            &#9201; {{ $__d }} araw naka-{{ $ps }}
+                                            &#9201; {{ $__d }} araw naka-{{ $ps === '—' ? 'stage' : $ps }}
                                         </span>
                                     </div>
                                 @endif

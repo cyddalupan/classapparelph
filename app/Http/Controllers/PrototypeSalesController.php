@@ -7129,14 +7129,14 @@ $services = json_decode($sale->services, true);
         // (2026-12-09, Andrew) "Naka-tag na ganito katagal" — gaano na katagal nasa
         // DISPATCH o UNPAID ang order. Pinagmulan: production_stage_logs (to_stage =
         // kasalukuyang stage, pinakahuling entry). Read-only; walang isinusulat.
+        // (2026-12-11, Andrew) Pinalawak: hindi lang DISPATCH/UNPAID — lahat ng
+        // kasalukuyang stage, para sa "Nasa Production (HOLD → QA)" list may
+        // "X araw naka-PRINTING" din. Read-only pa rin.
         $stageSince = [];
-        $__dispatchUnpaidIds = $sales
-            ->filter(fn ($s) => in_array((string) $s->production_stage, ['DISPATCH', 'UNPAID'], true))
-            ->pluck('id');
+        $__dispatchUnpaidIds = $sales->pluck('id');
         if ($__dispatchUnpaidIds->isNotEmpty()) {
             $__logs = \DB::table('production_stage_logs')
                 ->whereIn('prototype_sale_id', $__dispatchUnpaidIds)
-                ->whereIn('to_stage', ['DISPATCH', 'UNPAID'])
                 ->orderBy('id')
                 ->get(['prototype_sale_id', 'to_stage', 'created_at']);
             $__stageOfSale = $sales->pluck('production_stage', 'id');
