@@ -691,7 +691,7 @@
             </a>
             {{-- (2026-12-09, Andrew) TRIAL: si Andrew (user #1) lang muna ang may access
                  sa Pending Payment — tinanggal sa Manager List para sa iba pang user. --}}
-            @if(!(auth()->user() && auth()->user()->isProdManager()) && auth()->check() && (int) auth()->id() === 1)
+            @if(!(auth()->user() && auth()->user()->isProdManager()) && auth()->check())
             <a href="{{ route('sales.prototype.pending-payment') }}" class="btn btn-new-order" style="background:linear-gradient(135deg,#b45309 0%,#f59e0b 100%);" title="Mga DISPATCH order na may pending payment — naka-group per agent. Ipa-attach ang payment at ipa-sagot ang notification.">💳 Pending Payment</a>
             @endif
             @if(isset($totalPending) && $totalPending > 0)

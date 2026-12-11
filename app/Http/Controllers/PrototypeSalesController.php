@@ -6933,12 +6933,20 @@ $services = json_decode($sale->services, true);
     {
         $user = auth()->user();
 
-        // (2026-12-09, Andrew) TRIAL — si Andrew (user #1) lang muna ang may access
-        // sa Pending Payment / Collections. Ibang user: 403 (hindi redirect, para
-        // malinaw na hindi lang nakatago ang link). Alisin lang ang block na ito
-        // kapag ibibigay na sa iba.
-        if (!$user || (int) $user->id !== 1) {
-            abort(403, 'Pending Payment / Collections ay para kay Andrew muna ngayon.');
+        // (2026-12-09, Andrew) TRIAL — si Andrew (user #1) lang muna ang may access.
+        // (2026-12-11, Andrew) IBINALIK sa lahat ng dating role, PERO may sariling
+        // scoping na bago: ang hindi admin/COO/manager/accountant ay **sariling
+        // benta lang** ang nakikita (dati, walang `sales_agent_id` filter para sa
+        // kanila dahil "agent_id" lang ang tiningnan ng scopeApply).
+        if (!$user) {
+            abort(403, 'Unauthorized access.');
+        }
+        $__isPrivileged = $user->isAdmin() || $user->isCoo() || $user->isManager()
+            || $user->isAccountant() || $user->isClassScoped() || $user->isDeptManager();
+        // Kailangan may sariling dashboard access (para hindi basta sales_agent lang
+        // na walang access sa My Sales).
+        if (!$__isPrivileged && !$user->canAccessAgentDashboard()) {
+            abort(403, 'Unauthorized access.');
         }
 
         // "dispatch" = naka-tag na DISPATCH (default, dati). "all" = lahat ng may
@@ -6953,11 +6961,20 @@ $services = json_decode($sale->services, true);
             'PRESSING', 'CUTTING', 'SEWING', 'QA'];
 
         // Base scope — kaparehong scoping ng Manager List.
-        $scopeApply = function ($q) use ($user) {
-            if ($user && $user->isClassScoped()) {
+        // (2026-12-11, Andrew) Privileged = admin / COO / manager / accountant /
+        // dept manager (scoped sa dept nila). Ang iba (sales agent, iPrint agent)
+        // ay **sariling benta lang** — ito ang dahilan ng "hindi na nila nakikita
+        // ang sa kanila": dating may admin/COO/class lang sa check, kaya ang
+        // dept manager (#64) ay nakakakuha ng walang-agent-filter na query.
+        $scopeApply = function ($q) use ($user, $__isPrivileged) {
+            if ($user && $user->isClassScoped() && !$user->isAdmin() && !$user->isCoo() && !$user->isManager()) {
                 $q->where('department_id', 4);
             }
-            if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$user->isClassScoped())) {
+            $__deptScope = $user ? $user->scopedDepartmentId() : null;
+            if ($__deptScope && !$user->isAdmin() && !$user->isCoo() && !$user->isManager()) {
+                $q->where('department_id', $__deptScope);
+            }
+            if (!$__isPrivileged) {
                 $q->where('sales_agent_id', $user ? $user->id : null);
             }
             return $q;

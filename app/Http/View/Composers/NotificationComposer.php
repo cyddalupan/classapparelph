@@ -264,9 +264,10 @@ class NotificationComposer
         // 💰 Collections (Singilan) — DISPATCH + UNPAID orders na may balanse pa.
         // (2026-12-09, Andrew) Read-only count; parehong basehan ng pendingPayment()
         // scope=dispatch (DISPATCH + UNPAID, may natitirang unpaid).
-        // (2026-12-09) TRIAL: user #1 (Andrew) lang ang may access — kaya siya lang
-        // din ang kino-compute para walang extra query para sa ibang user.
-        if ((int) $user->id === 1) {
+        // (2026-12-11, Andrew) Ibinalik sa lahat ng dating role; sariling benta lang
+        // ang bibilangin para sa hindi privileged (parehong scoping ng page).
+        if ((int) $user->id === 1 || $user->isAdmin() || $user->isCoo() || $user->isManager()
+            || $user->isAccountant() || $user->isClassScoped() || $user->isDeptManager()) {
             $counts['navCountCollect'] = $this->collectiblesCount($user);
         }
 
@@ -439,10 +440,12 @@ class NotificationComposer
     {
         $q = DB::table('prototype_sales')->whereNull('archived_at')
             ->whereIn('production_stage', ['DISPATCH', 'UNPAID']);
-        if ($user->isClassScoped()) {
-            $q->where('department_id', 4);
+        $__priv = $user->isAdmin() || $user->isCoo() || $user->isManager();
+        $__dept = $user->scopedDepartmentId();
+        if (!$__priv && $__dept) {
+            $q->where('department_id', $__dept);
         }
-        if (!$user->isAdmin() && !$user->isCoo() && !$user->isManager() && !$user->isClassScoped()) {
+        if (!$__priv && !$user->isAccountant() && !$user->isClassScoped() && !$user->isDeptManager()) {
             $q->where('sales_agent_id', $user->id);
         }
         $ids = (clone $q)->pluck('id');

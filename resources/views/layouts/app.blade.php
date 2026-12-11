@@ -621,7 +621,7 @@
                              Payment Verification. Pareho ng /sales/prototype/pending-payment
                              na may dagdag na "gaano na katagal naka-tag" (DISPATCH / UNPAID).
                              Read-only. TRIAL: si Andrew (user #1) lang muna ang may access. --}}
-                        @if(auth()->check() && (int) auth()->id() === 1)
+                        @if(auth()->check() && ((int) auth()->id() === 1 || auth()->user()->isAdmin() || auth()->user()->isCoo() || auth()->user()->isManager() || auth()->user()->isAccountant() || auth()->user()->isClassScoped() || auth()->user()->isDeptManager()))
                         <a href="{{ route('sales.prototype.pending-payment') }}" class="nav-item {{ request()->routeIs('sales.prototype.pending-payment') ? 'active' : '' }}">
                             <i class="fas fa-hand-holding-usd"></i>
                             <span class="nav-text">Collections (Singilan)</span>
@@ -854,7 +854,7 @@
                              Payment Verification. Pareho ng /sales/prototype/pending-payment
                              na may dagdag na "gaano na katagal naka-tag" (DISPATCH / UNPAID).
                              Read-only. TRIAL: si Andrew (user #1) lang muna ang may access. --}}
-                        @if(auth()->check() && (int) auth()->id() === 1)
+                        @if(auth()->check() && ((int) auth()->id() === 1 || auth()->user()->isAdmin() || auth()->user()->isCoo() || auth()->user()->isManager() || auth()->user()->isAccountant() || auth()->user()->isClassScoped() || auth()->user()->isDeptManager()))
                         <a href="{{ route('sales.prototype.pending-payment') }}" class="nav-item {{ request()->routeIs('sales.prototype.pending-payment') ? 'active' : '' }}">
                             <i class="fas fa-hand-holding-usd"></i>
                             <span class="nav-text">Collections (Singilan)</span>
