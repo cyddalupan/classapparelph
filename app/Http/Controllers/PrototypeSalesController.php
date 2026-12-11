@@ -13597,9 +13597,18 @@ SQL;
         }
 
         // Read-only page: pinipilit ang sariling agent_id kahit ano pa ang nasa URL.
+        // (2026-12-11, Andrew) Dati "all" lang o "dispatch" — kaya ang pag-click sa
+        // "Nasa Production (HOLD → QA)" sa personal pending page ay bumabalik sa
+        // dispatch (walang nangyayari). Ngayon: pinapasa ang tamang scope.
+        $__reqScope = (string) $request->query('scope');
+        // (2026-12-11, Andrew) Ang personal pending page ay naka-limang scope tab pero
+        // ganito dati: "all" lang o "dispatch" — kaya ang click sa "Nasa Production
+        // (HOLD → QA)" ay bumabalik sa dispatch, parang walang nangyayari.
+        // Tinatanggap na ang lahat ng valid na scope ng main page.
+        $__validScopes = ['all', 'inprod', 'dispatch', 'hold', 'notlate', 'late', 'replacement'];
         $merged = array_merge($request->query(), [
             'agent_id' => $user->id,
-            'scope' => $request->query('scope') === 'all' ? 'all' : 'dispatch',
+            'scope' => in_array($__reqScope, $__validScopes, true) ? $__reqScope : 'dispatch',
         ]);
         $inner = Request::create($request->path(), 'GET', $merged);
 

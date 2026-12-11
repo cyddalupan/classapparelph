@@ -66,6 +66,17 @@
     .pp-scope { display: inline-flex; border: 1px solid #cbd5e1; border-radius: 9px; overflow: hidden; }
     .pp-scope a { padding: 7px 14px; font-size: .8rem; font-weight: 600; color: #475569; text-decoration: none; background: #fff; }
     .pp-scope a.on { background: #4f46e5; color: #fff; }
+    /* (2026-12-11, Andrew) scope tabs bilang submit buttons */
+    .pp-scope .pp-tab { padding: 7px 14px; font-size: .8rem; font-weight: 600; color: #475569; background: #fff; border: none; cursor: pointer; font-family: inherit; }
+    .pp-scope .pp-tab.on { background: #4f46e5; color: #fff; }
+    .pp-scope .pp-tab:hover { background: #eef2ff; }
+    .pp-scope .pp-tab.on:hover { background: #4f46e5; }
+    /* (2026-12-11, Andrew) Tagal na naka-tag — read-only badge */
+    .pp-age { display:inline-block; font-size:.68rem; font-weight:700; padding:1px 7px;
+        border-radius:20px; white-space:nowrap; line-height:1.5; border:1px solid transparent; }
+    .pp-age.a-cool { background:#f1f5f9; color:#475569; border-color:#e2e8f0; }
+    .pp-age.a-warm { background:#fef3c7; color:#92400e; border-color:#fde68a; }
+    .pp-age.a-hot  { background:#fee2e2; color:#991b1b; border-color:#fecaca; }
 </style>
 @endpush
 
@@ -111,12 +122,17 @@
         <div class="fld">
             <label>Scope</label>
             <div class="pp-scope">
-                <a href="{{ url()->current() }}?scope=dispatch" class="{{ $scope === 'dispatch' ? 'on' : '' }}">DISPATCH + UNPAID</a>
-                <a href="{{ url()->current() }}?scope=inprod" class="{{ $scope === 'inprod' ? 'on' : '' }}" title="HOLD, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA">Nasa Production (HOLD → QA)</a>
-                <a href="{{ url()->current() }}?scope=all" class="{{ $scope === 'all' ? 'on' : '' }}">Lahat ng may balanse</a>
+                {{-- (2026-12-11, Andrew) Dati <a> link sa labas ng form: kapag pinindot
+                     ang tab, nag-load ng tamang URL pero kapag "I-filter" ito ay
+                     bumabalik sa dispatch. Ginawa nang submit button na may name=scope. --}}
+                <button type="submit" name="scope" value="dispatch" class="pp-tab {{ $scope === 'dispatch' ? 'on' : '' }}">DISPATCH + UNPAID</button>
+                <button type="submit" name="scope" value="inprod" class="pp-tab {{ $scope === 'inprod' ? 'on' : '' }}" title="HOLD, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA">Nasa Production (HOLD → QA)</button>
+                <button type="submit" name="scope" value="all" class="pp-tab {{ $scope === 'all' ? 'on' : '' }}">Lahat ng may balanse</button>
             </div>
         </div>
-        <input type="hidden" name="scope" value="{{ $scope }}">
+        {{-- (2026-12-11, Andrew) Fallback para sa "I-filter": id lang, hindi
+             isinusumite (para hindi dalawa ang "scope"). Ang JS ang nagdadagdag. --}}
+        <input type="hidden" name="pp_scope_fallback" id="ppScopeFallback" value="{{ $scope }}">
         <div class="fld">
             <label>Stage</label>
             <select name="stage">
@@ -139,7 +155,7 @@
         <div class="fld">
             <label>&nbsp;</label>
             <div style="display:flex;gap:8px;">
-                <button type="submit" class="btn-go">🔎 I-filter</button>
+                <button type="submit" class="btn-go" onclick="var f=this.form; if(!f.querySelector('button[name=scope]:focus')){var i=document.createElement('input');i.type='hidden';i.name='scope';i.value=document.getElementById('ppScopeFallback').value;f.appendChild(i);}">🔎 I-filter</button>
                 <a href="{{ url()->current() }}?scope={{ $scope }}" class="btn-reset">Reset</a>
             </div>
         </div>
@@ -193,6 +209,15 @@
                                     @elseif($ps === 'DISPATCH') background:#dcfce7;color:#166534;
                                     @else background:#eef2ff;color:#4338ca; @endif
                                 ">{{ $ps }}</span>
+                                {{-- (2026-12-11, Andrew) Gaano na katagal nasa stage na ito.
+                                     Read-only mula sa production_stage_logs. --}}
+                                @if(isset($r['stage_days']) && $r['stage_days'] !== null)
+                                    @php $__d = (int) $r['stage_days']; @endphp
+                                    <div style="margin-top:3px;">
+                                        <span class="pp-age {{ $__d >= 30 ? 'a-hot' : ($__d >= 14 ? 'a-warm' : 'a-cool') }}"
+                                              title="Naka-tag {{ $ps }} simula {{ $r['stage_since'] }}">&#9201; {{ $__d }} araw naka-{{ $ps === '—' ? 'stage' : $ps }}</span>
+                                    </div>
+                                @endif
                             </td>
                             @if(($filters['scope'] ?? 'dispatch') === 'all')
                                 <td><span style="font-size:.72rem;background:#eef2ff;color:#4338ca;border-radius:6px;padding:2px 8px;font-weight:600;">{{ $r['stage'] ?: '—' }}</span></td>
