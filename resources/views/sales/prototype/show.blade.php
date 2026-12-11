@@ -1015,6 +1015,32 @@
             </div>
 
             <!-- Pending Changes -->
+            {{-- (2026-12-11, Andrew) Kaka-approve lang (48h) — para kitang-kita ng
+                 approver na may na-process na, hindi lang nawala ang request. --}}
+            @if(isset($recentApprovedChanges) && $recentApprovedChanges->count() > 0)
+            <div class="detail-section border-start border-4 border-success">
+                <h5 class="detail-title">
+                    <i class="fas fa-check-circle text-success me-2"></i>Approved (recent)
+                </h5>
+                @foreach($recentApprovedChanges as $ac)
+                <div class="mb-2 p-3 rounded" style="background:#f0fdf4;border:1px solid #bbf7d0;">
+                    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+                        <div>
+                            <span class="badge" style="background:#16a34a;color:#fff;">APPROVED</span>
+                            <small class="text-muted ms-2">{{ \Carbon\Carbon::parse($ac->approved_at)->diffForHumans() }}</small>
+                            <span class="badge ms-1" style="background:#e0f2fe;color:#0369a1;">{{ strtoupper($ac->type ?: 'addition') }}</span>
+                        </div>
+                        <small class="text-muted">by {{ \App\Models\User::find($ac->approved_by)?->display_label ?? '—' }}</small>
+                    </div>
+                    <p class="mb-0 mt-1" style="font-size:.85rem;">{{ $ac->change_summary }}</p>
+                    <div class="mt-1" style="font-size:.78rem;color:#475569;">
+                        ₱{{ number_format((float) $ac->total_before, 2) }} → <strong>₱{{ number_format((float) $ac->total_after, 2) }}</strong>
+                    </div>
+                </div>
+                @endforeach
+            </div>
+            @endif
+
             @if(isset($pendingChanges) && $pendingChanges->count() > 0)
             <div class="detail-section border-start border-4 border-warning">
                 <h5 class="detail-title">

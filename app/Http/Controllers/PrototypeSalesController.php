@@ -1918,6 +1918,23 @@ public function details(Request $request, string $id)
             ->get()
             ->sortByDesc('created_at')
             ->values();
+
+        // (2026-12-11, Andrew) Kapag may approval rights ang user (manager / iPrint
+        // Manager), ipakita rin ang mga KAKA-APPROVE LANG (48h) para hindi magmukhang
+        // nawala bigla ang request. Read-only display; wala sa pending counts.
+        $recentApprovedChanges = collect();
+        if ($currentUser ?? false) {
+            // $currentUser ay itinakda mamaya sa method — gumamit ng auth() dito.
+        }
+        if (auth()->check() && auth()->user()->canApproveChangesFor($sale)) {
+            $recentApprovedChanges = \DB::table('prototype_sale_changes')
+                ->where('sale_id', $id)
+                ->where('status', 'approved')
+                ->where('approved_at', '>=', now()->subHours(48))
+                ->get()
+                ->sortByDesc('approved_at')
+                ->values();
+        }
         $currentUser = auth()->user();
         $isManager = $currentUser && $currentUser->isManager();
         // (2026-12-05, Andrew) Approve/Reject buttons din para sa iPrint Manager
@@ -2137,10 +2154,11 @@ public function details(Request $request, string $id)
         return view('sales.prototype.show', compact(
             'sale', 'services', 'kanbanItem', 'relatedSales',
             'overallGroupSubtotal', 'overallGroupTotal', 'overallGroupDeposit', 'overallGroupBalance',
-            'progressPercent', 'pendingChanges', 'isManager', 'isGa', 'canGiveFeedback', 'canEdit', 'canEditProdSlip', 'canTickGaSlip',
+            'progressPercent', 'isManager', 'isGa', 'canGiveFeedback', 'canEdit', 'canEditProdSlip', 'canTickGaSlip',
             'currentUser',
             'productionStarted', 'canOverrideReprocess',
             'canSubcon', 'subconLocked', 'subconLog', 'subconByName',
+            'pendingChanges', 'recentApprovedChanges',
             'canRequestReplacement', 'replacementStatus', 'replacementSaleLink',
             'replacementDamageLink', 'replacementApprovedBy',
             'refunds', 'activeRefund', 'refundLogs', 'completedRefunds', 'totalRefunded',
@@ -2295,6 +2313,44 @@ public function details(Request $request, string $id)
     /**
      * Approve a pending change request.
      */
+    /**
+     * (2026-12-11, Andrew) Kapag iPrint Manager (Leslie #64) ang nag-request ng
+     * Add Product / Reprocess sa sale ng sariling department (iPrint), awtomatikong
+     * aprubado na agad — siya na rin ang approver ng dept na iyon, kaya walang
+     * saysay kung siya pa ang maghihintay ng pending.
+     *
+     * Read-only na desisyon; ang mismong writes ay ginagawa ng approveChange()
+     * na parehong daan ng manual approval, kaya walang naidagdag na bagong logic
+     * sa services/totals/mockup/checklist.
+     */
+    private function autoApproveForDeptManager($changeId, $sale): void
+    {
+        $user = auth()->user();
+        if (!$user || !$changeId || !$sale) {
+            return;
+        }
+        if (!$user->isIprintManager()) {
+            return;
+        }
+        try {
+            $change = \DB::table('prototype_sale_changes')->find($changeId);
+            if (!$change || $change->status !== 'pending') {
+                return;
+            }
+            // Sariling dept lang, at kaparehong gate ng approval.
+            if (!$user->canApproveChangesFor($sale)) {
+                return;
+            }
+            $req = new \Illuminate\Http\Request();
+            $req->setUserResolver(fn () => $user);
+            $this->approveChange($req, (string) $changeId);
+        } catch (\Throwable $e) {
+            // Huwag isawalang-bahala ang request: mananatiling pending para
+            // ma-approve manually kung may problema.
+            \Log::warning('autoApproveForDeptManager failed: ' . $e->getMessage());
+        }
+    }
+
     public function approveChange(Request $request, string $changeId)
     {
         $change = \DB::table('prototype_sale_changes')->find($changeId);
@@ -3903,9 +3959,16 @@ public function details(Request $request, string $id)
             'created_at' => now(),
         ]);
 
+        // (2026-12-11, Andrew) iPrint Manager sa sariling dept: auto-approve agad.
+        $this->autoApproveForDeptManager($changeId, \App\Models\PrototypeSale::find($id));
+        $__autoOk = \DB::table('prototype_sale_changes')->where('id', $changeId)->value('status') === 'approved';
+
         return response()->json([
             'success' => true,
-            'message' => 'Product added! Waiting for Manager approval.',
+            'message' => $__autoOk
+                ? 'Product added and approved.'
+                : 'Product added! Waiting for Manager approval.',
+            'auto_approved' => $__autoOk,
             'change_id' => $changeId,
         ]);
     }
@@ -4190,9 +4253,16 @@ public function details(Request $request, string $id)
             'created_at' => now(),
         ]);
 
+        // (2026-12-11, Andrew) iPrint Manager sa sariling dept: auto-approve agad.
+        $this->autoApproveForDeptManager($changeId, \App\Models\PrototypeSale::find($id));
+        $__autoOk2 = \DB::table('prototype_sale_changes')->where('id', $changeId)->value('status') === 'approved';
+
         return response()->json([
             'success' => true,
-            'message' => 'Reprocess submitted! Waiting for Manager approval. Old services will be replaced upon approval.',
+            'message' => $__autoOk2
+                ? 'Reprocess approved and applied.'
+                : 'Reprocess submitted! Waiting for Manager approval. Old services will be replaced upon approval.',
+            'auto_approved' => $__autoOk2,
             'change_id' => $changeId,
         ]);
     }
