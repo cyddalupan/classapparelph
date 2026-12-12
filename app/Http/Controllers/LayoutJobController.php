@@ -909,7 +909,13 @@ class LayoutJobController extends Controller
         }
 
         // Kailangan may sale O naka-mark na Hindi Tumuloy bago lagyan ng amount.
-        if (!$job->sale_id && !$job->isCancelled()) {
+        // (2026-12-12, Andrew) Exception: LIBRE at walang sale — payagan ang
+        // ADMIN/COO dahil walang ibang paraan para lagyan ng amount iyong mga
+        // lumang libreng layout na hindi na-link. Bayad at hindi-tumuloy: dating
+        // rule pa rin. (Pareho sa button sa index.blade.php.)
+        $__freeNoSaleAdmin = $job->isFree() && !$job->sale_id && !$job->isCancelled()
+            && !$job->payout_id && ($u->isAdmin() || $u->isCoo());
+        if (!$job->sale_id && !$job->isCancelled() && !$__freeNoSaleAdmin) {
             return response()->json(['error' => 'I-link muna sa sale (o i-mark na "Hindi Tumuloy") bago mag-set ng amount.'], 422);
         }
 

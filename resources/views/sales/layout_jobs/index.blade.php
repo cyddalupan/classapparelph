@@ -374,12 +374,26 @@
                             @if($isApprover)
                                 @php
                                     // Amount: libre (may sale O hindi tumuloy) ; bayad (rejected, CEO/COO lang)
-                                    $canSetAmount = ($job->sale_id || $job->isCancelled())
-                                        && ($job->isFree() || ($job->isPaid() && $job->payment_status === 'rejected'))
-                                        && ($job->isFree() || auth()->user()->isAdmin() || auth()->user()->isCoo());
+                                    // (2026-12-12, Andrew) Dati KAILANGAN may sale_id O "Hindi Tumuloy".
+                                    // Kaya ang mga libreng layout na ginawa BAGO mag-link sa sale
+                                    // (LJ-2026-0221 / 0196 / 0169 / 0017) ay walang "Set Amount"
+                                    // button, at walang paraan para maglagay ng amount kahit
+                                    // admin. Ang tanging dahilan ng dating hadlang ay ang
+                                    // pag-link ng payout sa sale para sa billing — kaya:
+                                    //  • may sale / cancelled → dating flow pa rin
+                                    //  • walang sale, LIBRE, at ADMIN/COO → payagan (flagged para
+                                    //    sa finance), pero may babala sa modal.
+                                    $canSetAmount = ($job->isFree() || ($job->isPaid() && $job->payment_status === 'rejected'))
+                                        && ($job->isFree() || auth()->user()->isAdmin() || auth()->user()->isCoo())
+                                        && (
+                                            ($job->sale_id || $job->isCancelled())
+                                            || ($job->isFree() && !$job->payout_id
+                                                && (auth()->user()->isAdmin() || auth()->user()->isCoo()))
+                                        );
+                                    $__noSaleWarn = !$job->sale_id && !$job->isCancelled();
                                 @endphp
                                 @if($canSetAmount)
-                                <button class="btn btn-sm btn-dark lj-btn-mini mb-1" onclick="openSetAmount({{ $job->id }}, '{{ $job->job_no }}', {{ $job->amount !== null ? (float) $job->amount : 'null' }})">{{ $job->amount === null ? 'Set Amount' : '✏️ Edit Amount' }}</button>
+                                <button class="btn btn-sm btn-dark lj-btn-mini mb-1" onclick="openSetAmount({{ $job->id }}, '{{ $job->job_no }}', {{ $job->amount !== null ? (float) $job->amount : 'null' }}, {{ $__noSaleWarn ? 'true' : 'false' }})" @if($__noSaleWarn) title="Walang naka-link na sale — kailangan mo pang i-link para ma-bill sa client" @endif>{{ $job->amount === null ? 'Set Amount' : '✏️ Edit Amount' }}</button>
                                 @endif
                             @endif
                             @if(!$job->sale_id && auth()->id() === $job->created_by)
@@ -471,6 +485,9 @@
         <p class="lj-muted">Magre-reflect ito sa history at sa GA (may amount na yung nilalayout nila).</p>
         <input type="hidden" id="setAmountJobId">
         <label class="lj-muted">Amount (₱)</label>
+        <div id="setAmountNoSaleWarn" style="display:none;background:#fef3c7;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:8px 10px;font-size:.78rem;margin-bottom:8px;">
+            ⚠️ Walang naka-link na sale ang layout job na ito. Puwede pa ring maglagay ng amount, pero i-link din sa sale para ma-bill sa client.
+        </div>
         <input type="number" id="setAmountValue" class="form-control" min="0" step="0.01" placeholder="0.00">
     </div>
     <div class="modal-footer"><button class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-dark" onclick="submitSetAmount()">Save Amount</button></div>
@@ -673,9 +690,13 @@ function verifyPayment(id, action) {
     }).then(r => r.json()).then(d => { alert(d.error || 'Saved ✓'); location.reload(); });
 }
 
-function openSetAmount(id, jobNo, currentAmount) {
+function openSetAmount(id, jobNo, currentAmount, noSale) {
     document.getElementById('setAmountJobId').value = id;
     document.getElementById('setAmountValue').value = (currentAmount === null || currentAmount === undefined) ? '' : currentAmount;
+    // (2026-12-12, Andrew) Babala kung walang naka-link na sale — puwede pa ring
+    // mag-set ng amount, pero kailangan i-link para ma-bill sa client.
+    var warn = document.getElementById('setAmountNoSaleWarn');
+    if (warn) warn.style.display = noSale ? 'block' : 'none';
     bootstrap.Modal.getOrCreateInstance(document.getElementById('setAmountModal')).show();
 }
 
