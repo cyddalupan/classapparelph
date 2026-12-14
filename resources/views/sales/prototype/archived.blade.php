@@ -61,6 +61,16 @@
                         <option value="{{ $d->id }}" {{ request('department') == $d->id ? 'selected' : '' }}>{{ $d->name }}</option>
                     @endforeach
                 </select>
+                {{-- (2026-12-14, Andrew) Filter ng agent — read-only, pinipili lang. --}}
+                <select name="agent" class="form-select form-select-sm" style="min-width:170px;" onchange="this.form.submit()" title="I-filter ayon sa sales agent">
+                    <option value="all">All Agents</option>
+                    @foreach(($agentOptions ?? collect()) as $ag)
+                        <option value="{{ $ag->id }}" {{ (string) request('agent') === (string) $ag->id ? 'selected' : '' }}>{{ $ag->name }}</option>
+                    @endforeach
+                </select>
+                @if(request('agent') && request('agent') !== 'all')
+                <a href="{{ route('sales.prototype.archived', array_filter(['department' => request('department')])) }}" class="btn btn-sm btn-light" style="border-radius:8px;font-weight:600;" title="Alisin ang agent filter">✕ Agent</a>
+                @endif
             </form>
             <a href="{{ route('sales.prototype.kanban') }}" class="btn btn-sm btn-light" style="border-radius:8px;font-weight:600;">← Kanban Board</a>
         </div>

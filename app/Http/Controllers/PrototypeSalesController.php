@@ -10687,12 +10687,30 @@ SQL;
             $query->where('department_id', $request->department);
         }
 
+        // (2026-12-14, Andrew) Filter ng agent sa Archive page. Read-only: pumipili
+        // lang ng sales_agent_id, walang binabago. Gumagamit ng pangalan ng agent
+        // mula sa sales_agent_name (fallback sa users) para kahit inactive/naalis
+        // na ang account, lumalabas pa rin ang pangalan.
+        $agentFilter = trim((string) $request->input('agent', ''));
+        if ($agentFilter !== '' && $agentFilter !== 'all') {
+            $query->where('sales_agent_id', (int) $agentFilter);
+        }
+
         $sales = $query->paginate(25)->withQueryString();
 
         // Reuse the list view data helpers where possible
         $departments = \DB::table('sales_departments')->where('is_active', true)->get();
 
-        return view('sales.prototype.archived', compact('sales', 'departments'));
+        // Dropdown ng agent: sa mga archived sale lang, para hindi mahaba ang listahan.
+        $agentOptions = \DB::table('prototype_sales')
+            ->whereNotNull('archived_at')
+            ->selectRaw("sales_agent_id AS id, COALESCE(NULLIF(MAX(sales_agent_name), ''), 'Agent #' || sales_agent_id) AS name")
+            ->whereNotNull('sales_agent_id')
+            ->groupBy('sales_agent_id')
+            ->orderBy('name')
+            ->get();
+
+        return view('sales.prototype.archived', compact('sales', 'departments', 'agentOptions'));
     }
 
     /**
