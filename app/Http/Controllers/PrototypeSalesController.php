@@ -5027,7 +5027,11 @@ $services = json_decode($sale->services, true);
                 $g = $this->buildGarmentSlip($item, count($productCards));
                 $productCards[] = [
                     'item_id' => $itemId,
-                    'name' => $g['itemName'],
+                    // (2026-12-15, Andrew) PROJECT sa slip: gamitin ang project_name
+                    // ng item (hal. "Additional Order - KISHA") kaysa generic na
+                    // "Garment Order" — para malinaw sa production kung aling
+                    // project ang additional.
+                    'name' => ($g['projectName'] ?? '') !== '' ? $g['projectName'] : $g['itemName'],
                     'quantity' => $g['totalQty'],
                     'totalPrice' => $price,
                     'fabric' => $g['fabric'],
