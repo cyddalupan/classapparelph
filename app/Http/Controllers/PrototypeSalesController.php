@@ -7322,17 +7322,17 @@ $services = json_decode($sale->services, true);
                         ? ' (' . (int) $r['stage_days'] . 'd naka-tag)' : '')
                     . ' | ' . (int) ($r['pieces'] ?? 0)
                     . ' | Total ₱' . number_format($r['total'], 2)
-                    . ' | Pending ₱' . number_format($r['pending'], 2)
                     . ' | Verified ₱' . number_format($r['verified'], 2)
-                    . ' | Unpaid ₱' . number_format($r['unpaid'], 2);
+                    . ' | Unpaid ₱' . number_format($r['unpaid'], 2)
+                    . ' | Pending ₱' . number_format($r['pending'], 2);
             }
             $lines[] = '';
         }
         $lines[] = '----';
         $lines[] = 'GRAND TOTAL | Total ₱' . number_format($running['total'], 2)
-            . ' | Pending ₱' . number_format($running['pending'], 2)
             . ' | Verified ₱' . number_format($running['verified'], 2)
-            . ' | Unpaid ₱' . number_format($running['unpaid'], 2);
+            . ' | Unpaid ₱' . number_format($running['unpaid'], 2)
+            . ' | Pending ₱' . number_format($running['pending'], 2);
         $ppText = implode("\n", $lines);
 
         return view('sales.prototype.pending-payment', [

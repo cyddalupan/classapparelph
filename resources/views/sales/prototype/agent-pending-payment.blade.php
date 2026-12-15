@@ -163,9 +163,10 @@
 
     <div class="pp-stats">
         <div class="pp-stat"><div class="lbl">Total Amount</div><div class="val">₱{{ number_format($running['total'], 2) }}</div></div>
-        <div class="pp-stat"><div class="lbl">Pending Balance</div><div class="val" style="color:#d97706;">₱{{ number_format($running['pending'], 2) }}</div></div>
+        {{-- (2026-12-15, Andrew) Pending Balance ilagay SUNOD sa Unpaid Balance. --}}
         <div class="pp-stat ok"><div class="lbl">Verified Balance</div><div class="val">₱{{ number_format($running['verified'], 2) }}</div></div>
         <div class="pp-stat warn"><div class="lbl">Unpaid Balance</div><div class="val">₱{{ number_format($running['unpaid'], 2) }}</div></div>
+        <div class="pp-stat"><div class="lbl">Pending Balance</div><div class="val" style="color:#d97706;">₱{{ number_format($running['pending'], 2) }}</div></div>
     </div>
 
     @forelse($groups as $g)
@@ -185,9 +186,9 @@
                         <th>Production Status</th>
                         @if(($filters['scope'] ?? 'dispatch') === 'all')<th>Stage</th>@endif
                         <th class="num">Total Amount</th>
-                        <th class="num">Pending Balance</th>
                         <th class="num">Verified Balance</th>
                         <th class="num">Unpaid Balance</th>
+                        <th class="num">Pending Balance</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -223,17 +224,17 @@
                                 <td><span style="font-size:.72rem;background:#eef2ff;color:#4338ca;border-radius:6px;padding:2px 8px;font-weight:600;">{{ $r['stage'] ?: '—' }}</span></td>
                             @endif
                             <td class="num">₱{{ number_format($r['total'], 2) }}</td>
-                            <td class="num {{ $r['pending'] > 0 ? 'pp-pend' : 'pp-zero' }}">₱{{ number_format($r['pending'], 2) }}</td>
                             <td class="num {{ $r['verified'] > 0 ? 'pp-ver' : 'pp-zero' }}">₱{{ number_format($r['verified'], 2) }}</td>
                             <td class="num {{ $r['has_unpaid'] ? 'pp-unp' : 'pp-zero' }}">₱{{ number_format($r['unpaid'], 2) }}</td>
+                            <td class="num {{ $r['pending'] > 0 ? 'pp-pend' : 'pp-zero' }}">₱{{ number_format($r['pending'], 2) }}</td>
                         </tr>
                     @endforeach
                     <tr class="subtotal">
                         <td colspan="{{ ($filters['scope'] ?? 'dispatch') === 'all' ? 6 : 5 }}">Subtotal — {{ $g['agent'] }}</td>
                         <td class="num">₱{{ number_format($g['sub']['total'], 2) }}</td>
-                        <td class="num">₱{{ number_format($g['sub']['pending'], 2) }}</td>
                         <td class="num">₱{{ number_format($g['sub']['verified'], 2) }}</td>
                         <td class="num">₱{{ number_format($g['sub']['unpaid'], 2) }}</td>
+                        <td class="num">₱{{ number_format($g['sub']['pending'], 2) }}</td>
                     </tr>
                 </tbody>
             </table>
