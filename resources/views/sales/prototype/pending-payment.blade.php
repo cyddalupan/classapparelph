@@ -260,8 +260,19 @@
                             <td class="num {{ $r['has_unpaid'] ? 'pp-unp' : 'pp-zero' }}">₱{{ number_format($r['unpaid'], 2) }}</td>
                         </tr>
                     @endforeach
+                    @php
+                        // (2026-12-15, Andrew) "Naka-usog ng isa" ang total sa baba.
+                        // Ang row ay may: Agent, SALES#, Project, Shop, Production Status,
+                        // Pcs, [Stage kung scope=all], Total, Pending, Verified, Unpaid.
+                        // Ang colspan ng "Subtotal — agent" ay dapat 5 (hindi 6/7) para
+                        // tumapat ang 4 na numeric na cell sa 4 na numeric na column.
+                        // 5 = Agent, SALES#, Project, Shop, Production Status
+                        // + Pcs, [Stage kung scope=all], Total, Pending, Verified, Unpaid.
+                        // Kaya: 'all' → 6 (kasama Stage), iba → 5.
+                        $__ppCols = (($filters['scope'] ?? 'dispatch') === 'all') ? 6 : 5;
+                    @endphp
                     <tr class="subtotal">
-                        <td colspan="{{ ($filters['scope'] ?? 'dispatch') === 'all' ? 7 : 6 }}">Subtotal — {{ $g['agent'] }}</td>
+                        <td colspan="{{ $__ppCols }}">Subtotal — {{ $g['agent'] }}</td>
                         <td class="num">{{ number_format((int) ($g['sub']['pieces'] ?? 0)) }}</td>
                         <td class="num">₱{{ number_format($g['sub']['total'], 2) }}</td>
                         <td class="num">₱{{ number_format($g['sub']['pending'], 2) }}</td>
