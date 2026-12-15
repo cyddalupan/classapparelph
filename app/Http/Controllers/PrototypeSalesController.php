@@ -3753,6 +3753,30 @@ public function details(Request $request, string $id)
             'sizeDetails' => $sizeDetails,
         ];
 
+        // (2026-12-15, Andrew) LONG-TERM FIX — additional order fields.
+        // Ang form ay nagpapadala ng date_needed / project_name / notes PERO
+        // hindi sila isinusulat sa item (kaya blangko sa Additional Production
+        // Slip ang DATE NEEDED / DESCRIPTION — sale 1032). Ito ang root cause.
+        // Ang sublimation (Class) ay nasa `sublimationForm` — doon ang
+        // dateNeeded/description, kaya i-mirror din sa item-level para pareho
+        // ang pagbasa sa additional slip.
+        $__sfIn = is_array($request->input('sublimationForm')) ? $request->input('sublimationForm') : [];
+        $__dateNeeded = trim((string) $request->input(
+            'date_needed',
+            $request->input('dateNeeded', $__sfIn['dateNeeded'] ?? '')
+        ));
+        if ($__dateNeeded !== '') {
+            $item['date_needed'] = $__dateNeeded;
+        }
+        $__projName = trim((string) ($request->input('project_name') ?: ($__sfIn['projectName'] ?? '')));
+        if ($__projName !== '') {
+            $item['project_name'] = $__projName;
+        }
+        $__notes = trim((string) ($request->input('notes') ?: ($request->input('description') ?: ($__sfIn['description'] ?? ''))));
+        if ($__notes !== '') {
+            $item['notes'] = $__notes;
+        }
+
         // ── GARMENT item (iPrint / Consol) ────────────────────────────────
         // Keep printing options + roster + project name. Garment items have no
         // sublimationForm, so the mockup is stored on the item itself.
@@ -4112,6 +4136,26 @@ public function details(Request $request, string $id)
             'department' => $saleDeptCode,
             'sizeDetails' => $sizeDetails,
         ];
+
+        // (2026-12-15, Andrew) LONG-TERM FIX — pareho sa addProduct(): i-save ang
+        // date_needed / project_name / notes sa reprocess item. Dati blangko rin
+        // sila pagkatapos ng reprocess approval.
+        $__rSfIn = is_array($sublimationForm) ? $sublimationForm : [];
+        $__rDate = trim((string) $request->input(
+            'date_needed',
+            $request->input('dateNeeded', $__rSfIn['dateNeeded'] ?? '')
+        ));
+        if ($__rDate !== '') {
+            $item['date_needed'] = $__rDate;
+        }
+        $__rProj = trim((string) ($request->input('project_name') ?: ($__rSfIn['projectName'] ?? '')));
+        if ($__rProj !== '') {
+            $item['project_name'] = $__rProj;
+        }
+        $__rNotes = trim((string) ($request->input('notes') ?: ($request->input('description') ?: ($__rSfIn['description'] ?? ''))));
+        if ($__rNotes !== '') {
+            $item['notes'] = $__rNotes;
+        }
 
         // ── GARMENT reprocess item (iPrint / Consol) ──────────────────────
         if (in_array($productType, ['garment', 'print_only'], true)) {
@@ -5022,6 +5066,26 @@ $services = json_decode($sale->services, true);
             // gamitin pa rin ang buildGarmentSlip — doon ito kinukuha.
             $__itemHasMockup = !empty($item['mockup']) || !empty($item['mockupUrl']);
             $__isGarmentish = in_array(($item['productType'] ?? ''), ['garment', 'print_only'], true);
+            // (2026-12-15, Andrew) FALLBACK para sa lumang additional orders (hal.
+            // sale 1032) na walang item-level date_needed/notes: kuhanin sa
+            // sublimationForm, tapos sa MAIN item (original order) — para hindi
+            // blangko ang DATE NEEDED / DESCRIPTION sa Additional Production Slip.
+            // Read-only, hindi nagsusulat sa DB.
+            if ($__isGarmentish) {
+                if (empty($item['date_needed'])) {
+                    $item['date_needed'] = $sf['dateNeeded']
+                        ?? ($services[0]['date_needed'] ?? '')
+                        ?? '';
+                }
+                if (empty($item['notes'])) {
+                    $item['notes'] = $sf['description']
+                        ?? ($services[0]['notes'] ?? '')
+                        ?? '';
+                }
+                if (empty($item['project_name']) && !empty($sf['projectName'])) {
+                    $item['project_name'] = $sf['projectName'];
+                }
+            }
             $__sfBlankForGarment = empty($sf) || (array_keys($sf) === ['sizes'] && $__itemHasMockup);
             if ($__sfBlankForGarment && $__isGarmentish) {
                 $g = $this->buildGarmentSlip($item, count($productCards));
@@ -5230,9 +5294,12 @@ $services = json_decode($sale->services, true);
                 'partRows' => $partRows,
                 'hasMockup' => !empty($mockup),
                 'mockupUrl' => $mockup ? (is_string($mockup) ? $mockup : (is_array($mockup) && !empty($mockup[0]['url']) ? $mockup[0]['url'] : null)) : null,
-                'description' => $sf['description'] ?? '',
+                // (2026-12-15, Andrew) Fallback sa item-level date_needed at sa notes
+                // kung blangko ang sublimationForm — para hindi lumabas na walang
+                // DATE NEEDED / DESCRIPTION sa Additional Production Slip.
+                'description' => ($sf['description'] ?? '') ?: ($item['notes'] ?? ''),
                 'designer' => $sf['designer'] ?? '',
-                'dateNeeded' => $sf['dateNeeded'] ?? '',
+                'dateNeeded' => ($sf['dateNeeded'] ?? '') ?: ($item['date_needed'] ?? ''),
                 'knitted' => $this->knittedLabels($specs),
                 'rosterMode' => $sf['rosterMode'] ?? false,
                 'columns_meta' => $columns,
