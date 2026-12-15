@@ -5014,7 +5014,16 @@ $services = json_decode($sale->services, true);
             // ── GARMENT item (iPrint / Consol) ────────────────────────
             // Walang sublimationForm ang garment items, kaya dati blanko ang
             // card sa Additional Production Slip. Gamitin ang buildGarmentSlip().
-            if (empty($sf) && in_array(($item['productType'] ?? ''), ['garment', 'print_only'], true)) {
+            // (2026-12-15, Andrew) Sale 1032: may `sublimationForm` ang garment
+            // item PERO `{"sizes": "..."}` lang — walang laman na mockup. Kaya
+            // na-skip ang buildGarmentSlip() at NAWALA ang mockup (hasMockup=false,
+            // "talagang walang mockup?" ang tanong ni Andrew). Kapag ang mockup
+            // ay nasa ITEM mismo (mockup / mockupUrl) at garment/print_only,
+            // gamitin pa rin ang buildGarmentSlip — doon ito kinukuha.
+            $__itemHasMockup = !empty($item['mockup']) || !empty($item['mockupUrl']);
+            $__isGarmentish = in_array(($item['productType'] ?? ''), ['garment', 'print_only'], true);
+            $__sfBlankForGarment = empty($sf) || (array_keys($sf) === ['sizes'] && $__itemHasMockup);
+            if ($__sfBlankForGarment && $__isGarmentish) {
                 $g = $this->buildGarmentSlip($item, count($productCards));
                 $productCards[] = [
                     'item_id' => $itemId,
