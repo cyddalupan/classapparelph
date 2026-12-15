@@ -7037,8 +7037,15 @@ $services = json_decode($sale->services, true);
         // ang mga valid scope nang tahasan.
         $reqScope = (string) $request->input('scope');
         $scope = in_array($reqScope, ['all', 'inprod'], true) ? $reqScope : 'dispatch';
+        // (2026-12-15, Andrew) iPrint/Consol (dept 1 & 2) ay may SARILING stage
+        // listahan (tingnan ang $stageOrderNew sa board): STOCK PREPARATION,
+        // STOCK LACKING, SAMPLE PRINT MUNA. Wala sila sa Class listahan, kaya
+        // dati hindi lumalabas sa "Nasa Production (HOLD → QA)" ang iPrint
+        // orders na nasa mga stage na iyon. Idinagdag dito; wala namang Class
+        // sale ang naka-tag ng mga ito (verified sa DB: 0 Class rows).
         $inProdStages = ['HOLD', 'FOR SAMPLE', 'FOR APPROVAL', 'FOR FORMAT', 'PRINTING',
-            'PRESSING', 'CUTTING', 'SEWING', 'QA'];
+            'PRESSING', 'CUTTING', 'SEWING', 'QA',
+            'STOCK PREPARATION', 'STOCK LACKING', 'SAMPLE PRINT MUNA'];
 
         // Base scope — kaparehong scoping ng Manager List.
         // (2026-12-11, Andrew) Privileged = admin / COO / manager / accountant /

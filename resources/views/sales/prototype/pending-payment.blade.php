@@ -127,7 +127,7 @@
                 <button type="submit" name="scope" value="dispatch" class="pp-tab {{ $scope === 'dispatch' ? 'on' : '' }}" style="border:none;cursor:pointer;">Naka-tag na DISPATCH</button>
                 {{-- (2026-11-27, Andrew) Nasa production pa: HOLD, FOR SAMPLE, FOR APPROVAL,
                      FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA --}}
-                <button type="submit" name="scope" value="inprod" class="pp-tab {{ $scope === 'inprod' ? 'on' : '' }}" style="border:none;cursor:pointer;" title="HOLD, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA">Nasa Production (HOLD → QA)</button>
+                <button type="submit" name="scope" value="inprod" class="pp-tab {{ $scope === 'inprod' ? 'on' : '' }}" style="border:none;cursor:pointer;" title="HOLD, STOCK PREPARATION, STOCK LACKING, SAMPLE PRINT MUNA, FOR SAMPLE, FOR APPROVAL, FOR FORMAT, PRINTING, PRESSING, CUTTING, SEWING, QA">Nasa Production (HOLD → QA)</button>
                 <button type="submit" name="scope" value="all" class="pp-tab {{ $scope === 'all' ? 'on' : '' }}" style="border:none;cursor:pointer;">Lahat ng may balanse</button>
             </div>
         </div>
