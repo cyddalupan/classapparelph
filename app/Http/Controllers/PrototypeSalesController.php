@@ -2155,6 +2155,7 @@ public function details(Request $request, string $id)
             'sale', 'services', 'kanbanItem', 'relatedSales',
             'overallGroupSubtotal', 'overallGroupTotal', 'overallGroupDeposit', 'overallGroupBalance',
             'progressPercent', 'isManager', 'isGa', 'canGiveFeedback', 'canEdit', 'canEditProdSlip', 'canTickGaSlip',
+            'canApproveChanges',
             'currentUser',
             'productionStarted', 'canOverrideReprocess',
             'canSubcon', 'subconLocked', 'subconLog', 'subconByName',
