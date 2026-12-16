@@ -1133,6 +1133,16 @@ window.garment_updatePrintSummary = function() {
     var sizesBreakdown = document.getElementById('garment_printSizesBreakdown');
     if (sizesBreakdown) sizesBreakdown.innerHTML = sizesHtml;
     var costPerItemEl = document.getElementById('garment_printCostPerItemDisplay');
+    var upgradeSurRow = document.getElementById('garment_upgradeSurchargeRow');
+    var upgradeSurDisp = document.getElementById('garment_upgradeSurchargeDisplay');
+    if (upgradeSurRow && upgradeSurDisp) {
+        if (upgradeSurcharge > 0) {
+            upgradeSurRow.style.setProperty('display', 'flex', 'important');
+            upgradeSurDisp.textContent = '+\u20B1' + upgradeSurcharge.toFixed(2);
+        } else {
+            upgradeSurRow.style.setProperty('display', 'none', 'important');
+        }
+    }
     var qtyDisplayEl = document.getElementById('garment_printQtyDisplay');
     var subtotalEl = document.getElementById('garment_printSubtotalDisplay');
     var comboRow = document.getElementById('garment_comboDiscountRow');

@@ -339,6 +339,13 @@
                                             <div id="garment_printSummarySidebar" style="display:none;">
                                                 <hr>
                                                 <div id="garment_printSizesBreakdown" class="small mb-2"></div>
+                                                <!-- Upgrade surcharge line: dates ng auto-combine na may dagdag presyo
+                                                     (hal. 4x Logo -> A4 +10). Kailangan nakikita para hindi magtaka
+                                                     ang user kung bakit mas mataas ang cost/ea sa size price. -->
+                                                <div class="d-flex justify-content-between small text-warning-emphasis" id="garment_upgradeSurchargeRow" style="display:none;">
+                                                    <span>Size-upgrade Surcharge:</span>
+                                                    <span id="garment_upgradeSurchargeDisplay">+₱0.00</span>
+                                                </div>
                                                 <div class="d-flex justify-content-between small">
                                                     <span>Print Cost/ea:</span>
                                                     <span id="garment_printCostPerItemDisplay">₱0.00</span>
