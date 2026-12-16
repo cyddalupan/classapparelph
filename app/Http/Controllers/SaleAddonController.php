@@ -9,6 +9,19 @@ use Illuminate\Support\Facades\DB;
 class SaleAddonController extends Controller
 {
     /**
+     * Puwedeng mag-approve/reject ng pending request ang user para sa sale na ito?
+     * Manager/COO -> lahat; iPrint Manager -> iPrint sales lang
+     * (User::canApproveChangesFor(), same rule as the sale page so the buttons
+     * and the endpoints never disagree).
+     */
+    private function canApproveForSale($user, $sale): bool
+    {
+        if (!$user || !$sale) return false;
+        if ($user->isManager() || $user->isCoo()) return true;
+        return (bool) $user->canApproveChangesFor($sale);
+    }
+
+    /**
      * Show pending addon requests for a sale (for kanban modal)
      */
     public function pending(int $saleId)
@@ -29,6 +42,10 @@ class SaleAddonController extends Controller
     {
         $user = auth()->user();
         $isManager = $user && $user->isManager();
+        // (2026-12-16, Andrew) iPrint Manager (Leslie #64) — can approve/reject
+        // iPrint change requests. Without this she saw the page but no buttons.
+        $isIprintApprover = $user && $user->isIprintManager();
+        $canApproveAny = $isManager || $isIprintApprover;
 
         // ── Add-on requests ──
         $query = DB::table('sale_addon_requests')
@@ -36,13 +53,16 @@ class SaleAddonController extends Controller
             ->where('sale_addon_requests.status', 'pending');
 
         // Non-managers only see pending add-ons on their own sales
-        if (!$isManager) {
+        if (!$canApproveAny) {
             $query->where('prototype_sales.sales_agent_id', $user ? $user->id : -1);
         }
 
-        // Prod manager is Class-only
+        // Prod manager is Class-only; iPrint Manager is iPrint-only (dept 1)
         if ($user && $user->isProdManager()) {
             $query->where('prototype_sales.department_id', 4);
+        }
+        if ($user && $isIprintApprover && !$isManager && !$user->isCoo()) {
+            $query->where('prototype_sales.department_id', 1);
         }
 
         $requests = $query->select(
@@ -67,13 +87,16 @@ class SaleAddonController extends Controller
             ->leftJoin('users', 'prototype_sale_changes.submitted_by', '=', 'users.id')
             ->where('prototype_sale_changes.status', 'pending');
 
-        if (!$isManager) {
+        if (!$canApproveAny) {
             $changeQuery->where('prototype_sales.sales_agent_id', $user ? $user->id : -1);
         }
 
-        // Prod manager is Class-only
+        // Prod manager is Class-only; iPrint Manager is iPrint-only (dept 1)
         if ($user && $user->isProdManager()) {
             $changeQuery->where('prototype_sales.department_id', 4);
+        }
+        if ($user && $isIprintApprover && !$isManager && !$user->isCoo()) {
+            $changeQuery->where('prototype_sales.department_id', 1);
         }
 
         $changes = $changeQuery->select(
@@ -120,7 +143,7 @@ class SaleAddonController extends Controller
 
         return view('sales.prototype.addon-pending', [
             'requests' => $merged,
-            'isManager' => $isManager,
+            'isManager' => $canApproveAny,
         ]);
     }
 
@@ -203,7 +226,12 @@ class SaleAddonController extends Controller
     {
         $user = auth()->user();
         if (!$user || !$user->isManager()) {
-            return response()->json(['error' => 'Unauthorized: admin/manager only'], 403);
+            // iPrint Manager: iPrint sales lang (same rule as the sale page)
+            $addonRow = DB::table('sale_addon_requests')->find($requestId);
+            $saleRow = $addonRow ? DB::table('prototype_sales')->find($addonRow->sale_id) : null;
+            if (!$this->canApproveForSale($user, $saleRow)) {
+                return response()->json(['error' => 'Unauthorized: admin/manager only'], 403);
+            }
         }
 
         $addon = DB::table('sale_addon_requests')->find($requestId);
@@ -305,7 +333,11 @@ class SaleAddonController extends Controller
     {
         $user = auth()->user();
         if (!$user || !$user->isManager()) {
-            return response()->json(['error' => 'Unauthorized: admin/manager only'], 403);
+            $addonRow = DB::table('sale_addon_requests')->find($requestId);
+            $saleRow = $addonRow ? DB::table('prototype_sales')->find($addonRow->sale_id) : null;
+            if (!$this->canApproveForSale($user, $saleRow)) {
+                return response()->json(['error' => 'Unauthorized: admin/manager only'], 403);
+            }
         }
 
         $addon = DB::table('sale_addon_requests')->find($requestId);
