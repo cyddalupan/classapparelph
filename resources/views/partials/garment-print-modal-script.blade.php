@@ -2549,7 +2549,6 @@ window.garment_printOrderSlip = function() {
     // Note
     var notes = gVal('garment_productNotes');
     document.getElementById('gps_note').textContent = notes ? 'Note: ' + notes : '';
-    if (typeof window.garment_refreshCartGate === 'function') window.garment_refreshCartGate();
 
     // Print
     var slip = document.getElementById('garment_printSlip');
@@ -2567,4 +2566,8 @@ window.garment_printOrderSlip = function() {
         btn.classList.add('btn-success');
         btn.innerHTML = '<i class="fas fa-check me-2"></i> Order Slip Printed';
     }
+    // (2026-12-16) Refresh ang gate PAGKATAPOS i-set ang orderSlipViewed.
+    // Dati nasa itaas ito bago pa ma-set ang flag -> naka-disable pa rin ang
+    // "Add to Cart" kahit naisiprint na ang Order Slip.
+    if (typeof window.garment_refreshCartGate === 'function') window.garment_refreshCartGate();
 };

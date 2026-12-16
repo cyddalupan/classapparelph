@@ -2911,10 +2911,12 @@ document.addEventListener('DOMContentLoaded', function() {
     });
     
     // Garment add to cart button
-    const garmentAddBtn = document.getElementById('garment_addItemBtn');
-    if (garmentAddBtn) {
-        garmentAddBtn.addEventListener('click', garment_addItemToCart);
-    }
+    // (2026-12-16, Andrew) HUWAG nang mag-bind dito. Ang shared partial
+    // (garment-print-modal-script) ay nagbi-bind na sa #garment_addItemBtn.
+    // Kapag may pangalawang listener, doble ang click: una nag-a-add at
+    // nagko-clear ng mockup/print, tapos ang pangalawa ay tatawag ulit sa
+    // garment_addItemToCart() -> alert na "Kulang pa: Mock-up design, Print Type".
+    // (Isang listener lang: nasa partial, idempotent via dataset.garmentBound.)
     
     // Initialize garment product row functions
     const productRowsContainer = document.getElementById('productRowsContainer');
