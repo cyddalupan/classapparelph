@@ -1043,6 +1043,10 @@ class PrintingPricingController extends Controller
                     'from_size_id' => (int) $u->from_size_id,
                     'from_quantity' => (int) $u->from_quantity,
                     'to_size_id' => (int) $u->to_size_id,
+                    // Surcharge is charged on top of the target size price, exactly as
+                    // the Rule Editor test calculator does. Without this key the modal
+                    // silently drops it (4x Logo -> A4 lost the +10 surcharge).
+                    'surcharge' => floatval($u->surcharge ?? 0),
                 ];
             });
         
