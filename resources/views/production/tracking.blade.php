@@ -31,9 +31,18 @@
     .kpi-icon { width: 40px; height: 40px; border-radius: 11px; display: flex; align-items: center; justify-content: center; font-size: 1rem; margin-bottom: .55rem; }
     .kpi-label { font-size: .72rem; font-weight: 600; color: #94a3b8; text-transform: uppercase; letter-spacing: .04em; }
     .kpi-value { font-size: clamp(1rem, 0.8vw + 0.5rem, 1.4rem); font-weight: 800; color: #1e293b; line-height: 1.15; white-space: nowrap; }
+    /* Kapag may delta badge: hayaan itong bumaba sa susunod na linya kung masikip (may fallback class) */
+    .kpi-value.kpi-value--delta { white-space: normal; }
     .kpi-value a { color: inherit; text-decoration: none; }
     .kpi-value a:hover { text-decoration: underline; }
     .kpi-sub { font-size: .75rem; color: #64748b; }
+    /* Period delta badge (Andrew 2026-12-26): last 7 days vs previous 7 days */
+    .kpi-delta { display: inline-flex; align-items: center; gap: .25rem; font-size: .7rem; font-weight: 700;
+        padding: .12rem .45rem; border-radius: 999px; margin-left: .4rem; vertical-align: middle; white-space: nowrap; }
+    .kpi-delta.up { background: #dcfce7; color: #15803d; }
+    .kpi-delta.down { background: #fee2e2; color: #dc2626; }
+    .kpi-delta.flat { background: #f1f5f9; color: #64748b; }
+    .kpi-delta.new { background: #dbeafe; color: #1d4ed8; }
     .card { background: #fff; border-radius: 14px; padding: 1.15rem 1.25rem; box-shadow: 0 1px 3px rgba(0,0,0,.06); border: 1px solid #f1f5f9; margin-bottom: 1.15rem; }
     .card-title { font-size: .95rem; font-weight: 700; color: #1e293b; margin-bottom: .9rem; display: flex; align-items: center; gap: .45rem; }
     .card-title i { color: #6f42c1; }
@@ -198,13 +207,27 @@
     <div class="kpi-card">
         <div class="kpi-icon" style="background:#ede9fe;color:#6f42c1;"><i class="fas fa-box"></i></div>
         <div class="kpi-label">Total Orders</div>
-        <div class="kpi-value"><a href="{{ route('sales.prototype.list') }}">{{ number_format($totalOrders) }}</a></div>
+        <div class="kpi-value kpi-value--delta"><a href="{{ route('sales.prototype.list') }}">{{ number_format($totalOrders) }}</a>
+            @if(!$diffOrders['no_baseline'] && $diffOrders['pct'] !== null)
+                @php $d = (int) $diffOrders['pct']; @endphp
+                <span class="kpi-delta {{ $d > 0 ? 'up' : ($d < 0 ? 'down' : 'flat') }}" title="Last 7 days: {{ $diffOrders['cur'] }} vs previous 7 days: {{ $diffOrders['prev'] }}">{{ $d > 0 ? '▲' : ($d < 0 ? '▼' : '■') }} {{ abs($d) }}%</span>
+            @elseif($diffOrders['no_baseline'])
+                <span class="kpi-delta new" title="Walang baseline sa nakaraang 7 araw">✦ new</span>
+            @endif
+        </div>
         <div class="kpi-sub">Kasama ang archived</div>
     </div>
     <div class="kpi-card">
         <div class="kpi-icon" style="background:#ecfdf5;color:#059669;"><i class="fas fa-peso-sign"></i></div>
         <div class="kpi-label">Total Revenue</div>
-        <div class="kpi-value">₱{{ number_format($totalRevenue, 2) }}</div>
+        <div class="kpi-value kpi-value--delta">₱{{ number_format($totalRevenue, 2) }}
+            @if(!$diffRevenue['no_baseline'] && $diffRevenue['pct'] !== null)
+                @php $dr = (int) $diffRevenue['pct']; @endphp
+                <span class="kpi-delta {{ $dr > 0 ? 'up' : ($dr < 0 ? 'down' : 'flat') }}" title="Last 7 days: ₱{{ number_format($diffRevenue['cur'], 2) }} vs previous 7 days: ₱{{ number_format($diffRevenue['prev'], 2) }}">{{ $dr > 0 ? '▲' : ($dr < 0 ? '▼' : '■') }} {{ abs($dr) }}%</span>
+            @elseif($diffRevenue['no_baseline'])
+                <span class="kpi-delta new" title="Walang baseline sa nakaraang 7 araw">✦ new</span>
+            @endif
+        </div>
         <div class="kpi-sub">Kasama ang archived</div>
     </div>
     <div class="kpi-card">

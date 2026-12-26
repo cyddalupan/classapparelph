@@ -15566,6 +15566,56 @@ SQL;
         $totalOrders = $kpiSales->count();
         $totalRevenue = $kpiSales->sum('total_amount');
 
+        // ---- Period comparison (Andrew 2026-12-26) ----
+        // Delta vs the previous comparable period: last 7 days vs the 7 days before that.
+        // Read-only: same scope as the KPI above (dept / class-scope / active-dept filters),
+        // pero hindi kasama ang date_from/date_to/search/kanban ng user — para ang trend
+        // ay laging "kamakailang 7 araw", hindi ang arbitrary na date range.
+        $scopeOnly = function ($q) use ($user, $activeDeptId) {
+            $q->whereIn('status', ['confirmed', 'in_production', 'pending', 'completed']);
+            if ($user && $user->isClassScoped()) {
+                $q->where('department_id', 4);
+            }
+            if ($activeDeptId) {
+                $q->where('department_id', $activeDeptId);
+            }
+        };
+        $cmpStart = now()->subDays(6)->startOfDay();          // last 7 days (incl. today)
+        $cmpPrevStart = now()->subDays(13)->startOfDay();     // previous 7 days
+        $cmpQuery = \App\Models\PrototypeSale::query();
+        $scopeOnly($cmpQuery);
+        $cmpSales = $cmpQuery->where('created_at', '>=', $cmpPrevStart)
+            ->get(['id', 'total_amount', 'created_at']);
+        $curOrders = 0; $curRevenue = 0.0; $prevOrders = 0; $prevRevenue = 0.0;
+        foreach ($cmpSales as $cs) {
+            $isCurrent = $cs->created_at && $cs->created_at->gte($cmpStart);
+            if ($isCurrent) {
+                $curOrders++; $curRevenue += (float) $cs->total_amount;
+            } else {
+                $prevOrders++; $prevRevenue += (float) $cs->total_amount;
+            }
+        }
+        // Percent change helper. Kapag walang previous value: null (walang "%", huwag mag-imbento).
+        $pctChange = function ($current, $previous) {
+            if ($previous == 0) {
+                return ($current > 0) ? null : 0;
+            }
+            return (int) round((($current - $previous) / $previous) * 100);
+        };
+        $ordersPct = $pctChange($curOrders, $prevOrders);
+        $revenuePct = $pctChange($curRevenue, $prevRevenue);
+        // True = no baseline to compare against (previous = 0) -> show "new" instead of a %
+        $ordersNoBaseline = ($prevOrders == 0 && $curOrders > 0);
+        $revenueNoBaseline = ($prevRevenue == 0 && $curRevenue > 0);
+        $diffOrders = [
+            'cur' => $curOrders, 'prev' => $prevOrders, 'pct' => $ordersPct,
+            'no_baseline' => $ordersNoBaseline,
+        ];
+        $diffRevenue = [
+            'cur' => round($curRevenue, 2), 'prev' => round($prevRevenue, 2), 'pct' => $revenuePct,
+            'no_baseline' => $revenueNoBaseline,
+        ];
+
         // ---- Archived count (report badge — ilan ang archived sa scope) ----
         $archivedCountQuery = \App\Models\PrototypeSale::query();
         $deptFilter($archivedCountQuery, 'archived');
@@ -16212,6 +16262,7 @@ SQL;
 
         return view('production.tracking', compact(
             'totalOrders', 'totalRevenue', 'archivedCount', 'totalCollectible', 'totalPaidAmount', 'collectibleOrders', 'pendingVerificationAmount',
+            'diffOrders', 'diffRevenue',
             'kanbanCounts', 'kanbanLabels', 'kanbanTotal',
             'stageCounts', 'delayedCount', 'prioCount', 'dueCount', 'upcomingDue', 'overdueDue',
             'openFeedbackCount', 'backjobCount', 'pendingChanges', 'pendingAddons',
