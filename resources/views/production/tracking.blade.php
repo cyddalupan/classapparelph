@@ -202,6 +202,20 @@
     </div>
 </form>
 
+@php
+    // Period delta badge helper (Andrew 2026-12-26) — v = delta array
+    $deltaBadge = function ($d, $title = '') {
+        if (!is_array($d)) return '';
+        if (!empty($d['no_baseline'])) {
+            return '<span class="kpi-delta new" title="' . e($title ?: 'Walang baseline sa nakaraang period') . '">✦ new</span>';
+        }
+        $pct = $d['pct'] ?? null;
+        if ($pct === null) return '';
+        $cls = $pct > 0 ? 'up' : ($pct < 0 ? 'down' : 'flat');
+        $arrow = $pct > 0 ? '▲' : ($pct < 0 ? '▼' : '■');
+        return '<span class="kpi-delta ' . $cls . '" title="' . e($title) . '">' . $arrow . ' ' . abs($pct) . '%</span>';
+    };
+@endphp
 <!-- KPI GRID -->
 <div class="kpi-grid">
     <div class="kpi-card">
@@ -210,9 +224,9 @@
         <div class="kpi-value kpi-value--delta"><a href="{{ route('sales.prototype.list') }}">{{ number_format($totalOrders) }}</a>
             @if(!$diffOrders['no_baseline'] && $diffOrders['pct'] !== null)
                 @php $d = (int) $diffOrders['pct']; @endphp
-                <span class="kpi-delta {{ $d > 0 ? 'up' : ($d < 0 ? 'down' : 'flat') }}" title="Last 7 days: {{ $diffOrders['cur'] }} vs previous 7 days: {{ $diffOrders['prev'] }}">{{ $d > 0 ? '▲' : ($d < 0 ? '▼' : '■') }} {{ abs($d) }}%</span>
+                <span class="kpi-delta {{ $d > 0 ? 'up' : ($d < 0 ? 'down' : 'flat') }}" title="{{ $cmpPeriodText }} — {{ $diffOrders['cur'] }} vs {{ $diffOrders['prev'] }}">{{ $d > 0 ? '▲' : ($d < 0 ? '▼' : '■') }} {{ abs($d) }}%</span>
             @elseif($diffOrders['no_baseline'])
-                <span class="kpi-delta new" title="Walang baseline sa nakaraang 7 araw">✦ new</span>
+                <span class="kpi-delta new" title="Walang baseline sa nakaraang period">✦ new</span>
             @endif
         </div>
         <div class="kpi-sub">Kasama ang archived</div>
@@ -223,9 +237,9 @@
         <div class="kpi-value kpi-value--delta">₱{{ number_format($totalRevenue, 2) }}
             @if(!$diffRevenue['no_baseline'] && $diffRevenue['pct'] !== null)
                 @php $dr = (int) $diffRevenue['pct']; @endphp
-                <span class="kpi-delta {{ $dr > 0 ? 'up' : ($dr < 0 ? 'down' : 'flat') }}" title="Last 7 days: ₱{{ number_format($diffRevenue['cur'], 2) }} vs previous 7 days: ₱{{ number_format($diffRevenue['prev'], 2) }}">{{ $dr > 0 ? '▲' : ($dr < 0 ? '▼' : '■') }} {{ abs($dr) }}%</span>
+                <span class="kpi-delta {{ $dr > 0 ? 'up' : ($dr < 0 ? 'down' : 'flat') }}" title="{{ $cmpPeriodText }} — ₱{{ number_format($diffRevenue['cur'], 2) }} vs ₱{{ number_format($diffRevenue['prev'], 2) }}">{{ $dr > 0 ? '▲' : ($dr < 0 ? '▼' : '■') }} {{ abs($dr) }}%</span>
             @elseif($diffRevenue['no_baseline'])
-                <span class="kpi-delta new" title="Walang baseline sa nakaraang 7 araw">✦ new</span>
+                <span class="kpi-delta new" title="Walang baseline sa nakaraang period">✦ new</span>
             @endif
         </div>
         <div class="kpi-sub">Kasama ang archived</div>
@@ -275,19 +289,19 @@
     <div class="kpi-card">
         <div class="kpi-icon" style="background:#dcfce7;color:#15803d;"><i class="fas fa-truck-fast"></i></div>
         <div class="kpi-label">Released Today</div>
-        <div class="kpi-value" style="color:#15803d;">{{ number_format($releasedToday) }}</div>
+        <div class="kpi-value kpi-value--delta" style="color:#15803d;">{{ number_format($releasedToday) }} {!! $deltaBadge($diffReleasedToday, 'Ngayon: ' . $releasedToday . ' vs kahapon: ' . $releasedYesterday) !!}</div>
         <div class="kpi-sub">{{ number_format($releasedPcsToday) }} pcs ngayon · {{ number_format($releasedYesterday) }} order kahapon</div>
     </div>
     <div class="kpi-card">
         <div class="kpi-icon" style="background:#ede9fe;color:#7c3aed;"><i class="fas fa-pen-ruler"></i></div>
         <div class="kpi-label">Formatted Today</div>
-        <div class="kpi-value" style="color:#7c3aed;">{{ number_format($formattedToday) }}</div>
+        <div class="kpi-value kpi-value--delta" style="color:#7c3aed;">{{ number_format($formattedToday) }} {!! $deltaBadge($diffFormattedToday, 'Ngayon: ' . $formattedToday . ' vs kahapon: ' . $formattedYesterday) !!}</div>
         <div class="kpi-sub">{{ number_format($formattedPcsToday) }} pcs ngayon · {{ number_format($formattedYesterday) }} kahapon</div>
     </div>
     <div class="kpi-card">
         <div class="kpi-icon" style="background:#cffafe;color:#0891b2;"><i class="fas fa-print"></i></div>
         <div class="kpi-label">Printed Today</div>
-        <div class="kpi-value" style="color:#0891b2;">{{ number_format($printedToday) }}</div>
+        <div class="kpi-value kpi-value--delta" style="color:#0891b2;">{{ number_format($printedToday) }} {!! $deltaBadge($diffPrintedToday, 'Ngayon: ' . $printedToday . ' vs kahapon: ' . $printedYesterday) !!}</div>
         <div class="kpi-sub">{{ number_format($printedPcsToday) }} pcs ngayon · {{ number_format($printedYesterday) }} order kahapon</div>
     </div>
     <div class="kpi-card">
@@ -321,7 +335,7 @@
 <!-- CHARTS -->
 <div class="chart-grid">
     <div class="chart-card">
-        <div class="card-title"><i class="fas fa-chart-line"></i> Orders &amp; Revenue Trend <span style="font-size:.72rem;color:#94a3b8;font-weight:600;">(last 14 days)</span></div>
+        <div class="card-title"><i class="fas fa-chart-line"></i> Orders &amp; Revenue Trend <span style="font-size:.72rem;color:#94a3b8;font-weight:600;">({{ $curStart->format('M d') }}–{{ $curEnd->format('M d') }} vs {{ $prevStart->format('M d') }}–{{ $prevEnd->format('M d') }})</span> {!! $deltaBadge($diffOrders, $cmpPeriodText . " — " . $diffOrders["cur"] . " vs " . $diffOrders["prev"] . " orders") !!} {!! $deltaBadge($diffRevenue, $cmpPeriodText . " — ₱" . number_format($diffRevenue["cur"], 2) . " vs ₱" . number_format($diffRevenue["prev"], 2)) !!}</div>
         <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
     </div>
     <div class="chart-card">
@@ -333,18 +347,18 @@
         <div class="chart-wrap"><canvas id="stageBarChart"></canvas></div>
     </div>
     <div class="chart-card">
-        <div class="card-title"><i class="fas fa-chart-line"></i> Daily Revenue (₱)</div>
+        <div class="card-title"><i class="fas fa-chart-line"></i> Daily Revenue (₱) {!! $deltaBadge($diffRevenue, $cmpPeriodText . " — ₱" . number_format($diffRevenue["cur"], 2) . " vs ₱" . number_format($diffRevenue["prev"], 2)) !!}</div>
         <div class="chart-wrap"><canvas id="revenueChart"></canvas></div>
     </div>
     <div class="chart-card">
-        <div class="card-title"><i class="fas fa-truck-fast"></i> Released per Day <span style="font-size:.72rem;color:#94a3b8;font-weight:600;">(DISPATCH · {{ $releasedWindowLabel ?? 'last 14 days' }}, walang Sunday)</span></div>
+        <div class="card-title"><i class="fas fa-truck-fast"></i> Released per Day <span style="font-size:.72rem;color:#94a3b8;font-weight:600;">(DISPATCH · {{ $releasedWindowLabel ?? 'last 14 days' }}, walang Sunday)</span> {!! $deltaBadge($diffReleased, $cmpPeriodText . " — " . $diffReleased["cur"] . " vs " . $diffReleased["prev"] . " orders") !!} {!! $deltaBadge($diffReleasedPcs, $cmpPeriodText . " — " . number_format($diffReleasedPcs["cur"]) . " vs " . number_format($diffReleasedPcs["prev"]) . " pcs") !!}</div>
         <div class="chart-wrap"><canvas id="releasedChart"></canvas></div>
         <div style="font-size:.75rem;color:#64748b;text-align:center;margin-top:.4rem;">
             Total: <b>{{ number_format($releasedTotal14) }}</b> order · <b>{{ number_format($releasedPcsTotal14) }}</b> pcs · Avg <b>{{ $releasedAvgPerDay }}</b> order/day · <b>{{ $releasedPcsAvgPerDay }}</b> pcs/day — "QA pababa = hindi pa counted"
         </div>
     </div>
     <div class="chart-card">
-        <div class="card-title"><i class="fas fa-print"></i> Formatted &amp; Printed per Day <span style="font-size:.72rem;color:#94a3b8;font-weight:600;">(FORMAT→PRINTING / PRINTING→PRESSING · last 14 days)</span></div>
+        <div class="card-title"><i class="fas fa-print"></i> Formatted &amp; Printed per Day <span style="font-size:.72rem;color:#94a3b8;font-weight:600;">(FORMAT→PRINTING / PRINTING→PRESSING · last 14 days)</span> {!! $deltaBadge($diffFormatted, $cmpPeriodText . " — " . $diffFormatted["cur"] . " vs " . $diffFormatted["prev"] . " formatted") !!} {!! $deltaBadge($diffPrinted, $cmpPeriodText . " — " . $diffPrinted["cur"] . " vs " . $diffPrinted["prev"] . " printed") !!}</div>
         <div class="chart-wrap"><canvas id="formattedPrintedChart"></canvas></div>
         <div style="font-size:.75rem;color:#64748b;text-align:center;margin-top:.4rem;">
             Formatted: <b>{{ number_format($formattedTotal14) }}</b> project / <b>{{ number_format($formattedPcsTotal14) }}</b> pcs · Avg <b>{{ $formattedAvgPerDay ?? 0 }}</b> project/day · <b>{{ $formattedPcsAvgPerDay ?? 0 }}</b> pcs/day
@@ -786,6 +800,26 @@
                             fill: true,
                             tension: .35,
                             pointRadius: 2.5,
+                            borderWidth: 2,
+                            yAxisID: 'y1'
+                        },
+                        {
+                            label: 'Orders (previous period)',
+                            data: @json($prevTrendOrders),
+                            backgroundColor: 'rgba(148,163,184,.35)',
+                            borderRadius: 4,
+                            yAxisID: 'y'
+                        },
+                        {
+                            label: 'Revenue (previous period)',
+                            data: @json($prevTrendRevenue),
+                            type: 'line',
+                            borderColor: 'rgba(16,185,129,.45)',
+                            borderDash: [5, 4],
+                            backgroundColor: 'transparent',
+                            fill: false,
+                            tension: .35,
+                            pointRadius: 0,
                             borderWidth: 2,
                             yAxisID: 'y1'
                         }

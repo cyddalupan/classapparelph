@@ -15567,10 +15567,10 @@ SQL;
         $totalRevenue = $kpiSales->sum('total_amount');
 
         // ---- Period comparison (Andrew 2026-12-26) ----
-        // Delta vs the previous comparable period: last 7 days vs the 7 days before that.
-        // Read-only: same scope as the KPI above (dept / class-scope / active-dept filters),
-        // pero hindi kasama ang date_from/date_to/search/kanban ng user — para ang trend
-        // ay laging "kamakailang 7 araw", hindi ang arbitrary na date range.
+        // Base: kapag may date filter (date_from/date_to) -> yun ang "kasalukuyang panahon",
+        // at ang ihahambing ay ang KAPAREHONG haba bago nito (previous period).
+        // Kapag walang date filter -> last 7 days vs the 7 days before that.
+        // Read-only; parehong scope sa KPI (dept switcher / class-scope).
         $scopeOnly = function ($q) use ($user, $activeDeptId) {
             $q->whereIn('status', ['confirmed', 'in_production', 'pending', 'completed']);
             if ($user && $user->isClassScoped()) {
@@ -15580,21 +15580,30 @@ SQL;
                 $q->where('department_id', $activeDeptId);
             }
         };
-        $cmpStart = now()->subDays(6)->startOfDay();          // last 7 days (incl. today)
-        $cmpPrevStart = now()->subDays(13)->startOfDay();     // previous 7 days
-        $cmpQuery = \App\Models\PrototypeSale::query();
-        $scopeOnly($cmpQuery);
-        $cmpSales = $cmpQuery->where('created_at', '>=', $cmpPrevStart)
-            ->get(['id', 'total_amount', 'created_at']);
-        $curOrders = 0; $curRevenue = 0.0; $prevOrders = 0; $prevRevenue = 0.0;
-        foreach ($cmpSales as $cs) {
-            $isCurrent = $cs->created_at && $cs->created_at->gte($cmpStart);
-            if ($isCurrent) {
-                $curOrders++; $curRevenue += (float) $cs->total_amount;
-            } else {
-                $prevOrders++; $prevRevenue += (float) $cs->total_amount;
-            }
+
+        // Current window
+        $hasFrom = !empty($filters['date_from']);
+        $hasTo   = !empty($filters['date_to']);
+        if ($hasFrom || $hasTo) {
+            $curStart = $hasFrom
+                ? \Illuminate\Support\Carbon::parse($filters['date_from'])->startOfDay()
+                : \Illuminate\Support\Carbon::parse($filters['date_to'])->subDays(6)->startOfDay();
+            $curEnd = $hasTo
+                ? \Illuminate\Support\Carbon::parse($filters['date_to'])->endOfDay()
+                : now()->endOfDay();
+            if ($curEnd->lt($curStart)) { $curEnd = $curStart->copy()->endOfDay(); }
+            $periodLabel = 'date filter';
+        } else {
+            $curStart = now()->subDays(6)->startOfDay();   // rolling last 7 days
+            $curEnd   = now()->endOfDay();
+            $periodLabel = '7d';
         }
+        $periodDays = max($curStart->diffInDays($curEnd) + 1, 1);
+        // Previous window: same length, immediately before the current one.
+        $prevEnd   = $curStart->copy()->subDay()->endOfDay();
+        $prevStart = $prevEnd->copy()->subDays($periodDays - 1)->startOfDay();
+        $prevLabel = $prevStart->format('M d') . '–' . $prevEnd->format('M d');
+
         // Percent change helper. Kapag walang previous value: null (walang "%", huwag mag-imbento).
         $pctChange = function ($current, $previous) {
             if ($previous == 0) {
@@ -15602,19 +15611,38 @@ SQL;
             }
             return (int) round((($current - $previous) / $previous) * 100);
         };
-        $ordersPct = $pctChange($curOrders, $prevOrders);
-        $revenuePct = $pctChange($curRevenue, $prevRevenue);
-        // True = no baseline to compare against (previous = 0) -> show "new" instead of a %
-        $ordersNoBaseline = ($prevOrders == 0 && $curOrders > 0);
-        $revenueNoBaseline = ($prevRevenue == 0 && $curRevenue > 0);
-        $diffOrders = [
-            'cur' => $curOrders, 'prev' => $prevOrders, 'pct' => $ordersPct,
-            'no_baseline' => $ordersNoBaseline,
-        ];
-        $diffRevenue = [
-            'cur' => round($curRevenue, 2), 'prev' => round($prevRevenue, 2), 'pct' => $revenuePct,
-            'no_baseline' => $revenueNoBaseline,
-        ];
+        // Build a delta descriptor for one flow metric.
+        $mkDelta = function ($cur, $prev, $isMoney = false) use ($pctChange) {
+            $pct = $pctChange($cur, $prev);
+            return [
+                'cur' => $isMoney ? round($cur, 2) : (int) $cur,
+                'prev' => $isMoney ? round($prev, 2) : (int) $prev,
+                'pct' => $pct,
+                'no_baseline' => ($prev == 0 && $cur > 0),
+            ];
+        };
+
+        // Read-only sales in both windows (same scope) — isang query para sa orders/revenue.
+        $cmpQuery = \App\Models\PrototypeSale::query();
+        $scopeOnly($cmpQuery);
+        $cmpSales = $cmpQuery->where('created_at', '>=', $prevStart)
+            ->where('created_at', '<=', $curEnd)
+            ->get(['id', 'total_amount', 'created_at']);
+        $curOrders = 0; $curRevenue = 0.0; $prevOrders = 0; $prevRevenue = 0.0;
+        foreach ($cmpSales as $cs) {
+            $t = $cs->created_at;
+            if (!$t) continue;
+            if ($t->gte($curStart) && $t->lte($curEnd)) {
+                $curOrders++; $curRevenue += (float) $cs->total_amount;
+            } elseif ($t->gte($prevStart) && $t->lte($prevEnd)) {
+                $prevOrders++; $prevRevenue += (float) $cs->total_amount;
+            }
+        }
+        $diffOrders  = $mkDelta($curOrders, $prevOrders);
+        $diffRevenue = $mkDelta($curRevenue, $prevRevenue, true);
+
+        // Pending requests (manager-only) — same windows.
+        $diffPendingReqs = null;
 
         // ---- Archived count (report badge — ilan ang archived sa scope) ----
         $archivedCountQuery = \App\Models\PrototypeSale::query();
@@ -15850,15 +15878,24 @@ SQL;
             ->limit(8)
             ->get(['id', 'sales_number', 'customer_name', 'created_at', 'total_amount', 'kanban_status', 'priority', 'is_delayed', 'needed_by']);
 
-        // ---- Chart data: daily orders & revenue trend (last 14 days) ----
+        // ---- Chart data: daily orders & revenue trend ----
+        // (Andrew 2026-12-26) Kapag may date filter, sundin ang range na yun; kapag wala,
+        // last 14 days (dating behavior). May kasamang previous-period series para sa
+        // "versus" comparison sa graph.
+        $trendStart = $curStart->copy();
+        $trendEnd   = $curEnd->copy();
+        if ($trendStart->diffInDays($trendEnd) > 62) {
+            $trendStart = $trendEnd->copy()->subDays(62)->startOfDay();
+        }
         $trendQuery = \App\Models\PrototypeSale::query();
         $deptFilter($trendQuery);
-        $trendSales = $trendQuery->where('created_at', '>=', now()->subDays(13)->startOfDay())
+        $trendFrom = $prevStart->copy();
+        $trendSales = $trendQuery->where('created_at', '>=', $trendFrom)
+            ->where('created_at', '<=', $trendEnd)
             ->get(['id', 'total_amount', 'created_at']);
         $trendByDay = [];
-        for ($i = 13; $i >= 0; $i--) {
-            $day = now()->subDays($i)->format('Y-m-d');
-            $trendByDay[$day] = ['label' => now()->subDays($i)->format('M d'), 'orders' => 0, 'revenue' => 0];
+        for ($d = $trendStart->copy(); $d->lte($trendEnd); $d->addDay()) {
+            $trendByDay[$d->format('Y-m-d')] = ['label' => $d->format('M d'), 'orders' => 0, 'revenue' => 0];
         }
         foreach ($trendSales as $s) {
             $day = $s->created_at->format('Y-m-d');
@@ -15870,6 +15907,22 @@ SQL;
         $trendLabels = array_column($trendByDay, 'label');
         $trendOrders = array_column($trendByDay, 'orders');
         $trendRevenue = array_map(fn ($v) => round($v, 2), array_column($trendByDay, 'revenue'));
+
+        // Previous-period series, naka-align sa parehong index (day 1, day 2, ...) para
+        // madaling ihambing sa graph kahit ibang petsa ang label.
+        $prevTrendByDay = [];
+        for ($d = $prevStart->copy(); $d->lte($prevEnd); $d->addDay()) {
+            $prevTrendByDay[$d->format('Y-m-d')] = ['orders' => 0, 'revenue' => 0];
+        }
+        foreach ($trendSales as $s) {
+            $day = $s->created_at->format('Y-m-d');
+            if (isset($prevTrendByDay[$day])) {
+                $prevTrendByDay[$day]['orders'] += 1;
+                $prevTrendByDay[$day]['revenue'] += (float) $s->total_amount;
+            }
+        }
+        $prevTrendOrders = array_column($prevTrendByDay, 'orders');
+        $prevTrendRevenue = array_map(fn ($v) => round($v, 2), array_column($prevTrendByDay, 'revenue'));
 
         // ---- Chart data: kanban distribution (pie) ----
         $pieLabels = [];
@@ -15989,6 +16042,64 @@ SQL;
 
         $isProdManager = $user && $user->isClassScoped();
 
+        // ---- Period delta helper: Released / Formatted / Printed (Andrew 2026-12-26) ----
+        // Kinukuha ang unang valid na stage-day bawat sale sa loob ng isang window,
+        // gamit ang PAREHONG rules ng charts sa ibaba (revert guard + jump tagging).
+        // Read-only; ginagamit lang para sa previous-period comparison.
+        $fpStageIdxCmp = [
+            'HOLD' => 0, 'FOR SAMPLE' => 1, 'FOR APPROVAL' => 2, 'FOR FORMAT' => 3,
+            'PRINTING' => 4, 'PRESSING' => 5, 'CUTTING' => 6, 'SEWING' => 7,
+            'QA' => 8, 'DISPATCH' => 9, 'UNPAID' => 10, 'DONE' => 11,
+        ];
+        $stageFirstDaysInWindow = function ($winStart, $winEnd) use ($activeDeptId, $fpStageIdxCmp) {
+            $out = ['released' => [], 'formatted' => [], 'printed' => []];
+            if (!\Illuminate\Support\Facades\Schema::hasTable('production_stage_logs')) return $out;
+            $q = \DB::table('production_stage_logs')
+                ->join('prototype_sales', 'production_stage_logs.prototype_sale_id', '=', 'prototype_sales.id')
+                ->whereIn('production_stage_logs.to_stage', ['DISPATCH', 'UNPAID', 'PRINTING', 'PRESSING'])
+                ->where('production_stage_logs.created_at', '>=', $winStart)
+                ->where('production_stage_logs.created_at', '<=', $winEnd);
+            if ($activeDeptId) {
+                $q->where('prototype_sales.department_id', $activeDeptId);
+            }
+            $ids = $q->pluck('production_stage_logs.prototype_sale_id')->unique()->values()->all();
+            if (empty($ids)) return $out;
+            $logs = \DB::table('production_stage_logs')
+                ->whereIn('prototype_sale_id', $ids)
+                ->orderBy('created_at')
+                ->get(['prototype_sale_id', 'to_stage', 'created_at'])
+                ->groupBy('prototype_sale_id');
+            foreach ($logs as $sid => $saleLogs) {
+                $firstRel = null; $firstFmt = null; $firstPrt = null;
+                foreach ($saleLogs as $l) {
+                    $target = $l->to_stage;
+                    $tagDay = \Illuminate\Support\Carbon::parse($l->created_at);
+                    if ($tagDay->lt($winStart) || $tagDay->gt($winEnd)) continue;
+                    $dayEnd = $tagDay->copy()->endOfDay();
+                    $stageAtEnd = null;
+                    foreach ($saleLogs as $l2) {
+                        if (\Illuminate\Support\Carbon::parse($l2->created_at)->lte($dayEnd)) { $stageAtEnd = $l2->to_stage; } else { break; }
+                    }
+                    if (in_array($target, ['DISPATCH', 'UNPAID'], true)) {
+                        if ($firstRel === null && in_array($stageAtEnd, ['DISPATCH', 'UNPAID', 'DONE'], true)) {
+                            $firstRel = $tagDay->format('Y-m-d');
+                        }
+                    } elseif ($target === 'PRINTING' || $target === 'PRESSING') {
+                        $needIdx = $fpStageIdxCmp[$target] ?? 99;
+                        $endIdx  = $fpStageIdxCmp[$stageAtEnd] ?? -1;
+                        if ($endIdx >= $needIdx) {
+                            if ($target === 'PRINTING' && $firstFmt === null) $firstFmt = $tagDay->format('Y-m-d');
+                            if ($target === 'PRESSING' && $firstPrt === null) $firstPrt = $tagDay->format('Y-m-d');
+                        }
+                    }
+                }
+                if ($firstRel !== null) $out['released'][$sid] = $firstRel;
+                if ($firstFmt !== null) $out['formatted'][$sid] = $firstFmt;
+                if ($firstPrt !== null) $out['printed'][$sid] = $firstPrt;
+            }
+            return $out;
+        };
+
         // ---- Released per day (Andrew 2026-09-23; rule refined 2026-10-09) ----
         // "Released" = na-tag na DISPATCH (ready_for_delivery) NGAYONG ARAW, at DAPAT
         // NAKA-STAY pa ring DISPATCH sa pagtatapos ng araw (end of day). Kapag na-undo /
@@ -16107,6 +16218,29 @@ SQL;
         $releasedAvgPerDay = $releasedDayCount > 0 ? round($releasedTotal14 / $releasedDayCount, 1) : 0;
         $releasedPcsAvgPerDay = $releasedDayCount > 0 ? round($releasedPcsTotal14 / $releasedDayCount, 1) : 0;
 
+        // ---- Previous-period deltas for Released / Formatted / Printed ----
+        // Gamit ang parehong rules (scope + revert guard), kunin ang totals sa prev window.
+        $prevStageDays = $stageFirstDaysInWindow($prevStart, $prevEnd);
+        // Previous released totals
+        $prevReleasedOrders = count($prevStageDays['released']);
+        $prevReleasedPcs = 0;
+        if ($prevReleasedOrders > 0) {
+            $prevRelIds = array_keys($prevStageDays['released']);
+            $relItems = \App\Models\PrototypeSale::whereIn('id', $prevRelIds)->get(['id', 'services']);
+            foreach ($relItems as $ri) {
+                $it = $ri->services;
+                if (is_string($it)) $it = json_decode($it, true) ?: [];
+                if (!is_array($it)) continue;
+                foreach ($it as $one) { if (is_array($one)) { $prevReleasedPcs += (int) ($one['quantity'] ?? 0); } }
+            }
+        }
+        // Current-window released totals (from the existing per-day map)
+        $curReleasedOrdersWin = array_sum($releasedCounts);
+        $curReleasedPcsWin = array_sum($releasedPcsCounts);
+        $diffReleased    = $mkDelta($curReleasedOrdersWin, $prevReleasedOrders);
+        $diffReleasedPcs = $mkDelta($curReleasedPcsWin, $prevReleasedPcs);
+
+
         // Label para sa chart subtitle: ipakita ang aktwal na window kapag may date filter.
         $releasedHasDateFilter = !empty($filters['date_from']) || !empty($filters['date_to']);
         $releasedWindowLabel = $releasedHasDateFilter
@@ -16119,11 +16253,15 @@ SQL;
         // Source: production_stage_logs (to_stage = 'PRINTING' / 'PRESSING'), distinct sale kada araw.
         $formattedByDay = [];
         $printedByDay = [];
-        for ($i = 13; $i >= 0; $i--) {
-            $day = now()->subDays($i)->format('Y-m-d');
-            $lbl = now()->subDays($i)->format('M d');
-            $formattedByDay[$day] = ['label' => $lbl, 'count' => 0, 'pcs' => 0];
-            $printedByDay[$day]   = ['label' => $lbl, 'count' => 0, 'pcs' => 0];
+        // (Andrew 2026-12-26) Kapag may date filter, sundin ang range; kapag wala, last 14 days.
+        // Kasama ang previous window sa day map para sa "versus" na comparison sa graph.
+        $fpStart = $curStart->copy();
+        $fpEnd   = $curEnd->copy();
+        if ($fpStart->diffInDays($fpEnd) > 62) { $fpStart = $fpEnd->copy()->subDays(62)->startOfDay(); }
+        for ($d = $fpStart->copy(); $d->lte($fpEnd); $d->addDay()) {
+            $day = $d->format('Y-m-d');
+            $formattedByDay[$day] = ['label' => $d->format('M d'), 'count' => 0, 'pcs' => 0];
+            $printedByDay[$day]   = ['label' => $d->format('M d'), 'count' => 0, 'pcs' => 0];
         }
         $formattedSaleIdsByDay = [];
         $printedSaleIdsByDay = [];
@@ -16140,7 +16278,7 @@ SQL;
             $fpCandidateQuery = \DB::table('production_stage_logs')
                 ->join('prototype_sales', 'production_stage_logs.prototype_sale_id', '=', 'prototype_sales.id')
                 ->whereIn('production_stage_logs.to_stage', ['PRINTING', 'PRESSING'])
-                ->where('production_stage_logs.created_at', '>=', now()->subDays(13)->startOfDay());
+                ->where('production_stage_logs.created_at', '>=', $fpStart)->where('production_stage_logs.created_at', '<=', $fpEnd);
             if ($activeDeptId) {
                 $fpCandidateQuery->where('prototype_sales.department_id', $activeDeptId);
             }
@@ -16255,6 +16393,37 @@ SQL;
         $printedAvgPerDay      = $fpDayCount > 0 ? round($printedTotal14 / $fpDayCount, 1) : 0;
         $printedPcsAvgPerDay   = $fpDayCount > 0 ? round($printedPcsTotal14 / $fpDayCount, 1) : 0;
 
+        // ---- Previous-period + today-vs-yesterday deltas (Formatted / Printed) ----
+        $prevFormattedOrders = count($prevStageDays['formatted']);
+        $prevPrintedOrders   = count($prevStageDays['printed']);
+        $prevFormattedPcs = 0; $prevPrintedPcs = 0;
+        $prevFpIds = array_unique(array_merge(array_keys($prevStageDays['formatted']), array_keys($prevStageDays['printed'])));
+        if (!empty($prevFpIds)) {
+            $fpPieces = [];
+            foreach (\App\Models\PrototypeSale::whereIn('id', $prevFpIds)->get(['id', 'services']) as $fs) {
+                $fit = $fs->services;
+                if (is_string($fit)) $fit = json_decode($fit, true) ?: [];
+                if (!is_array($fit)) continue;
+                $n = 0;
+                foreach ($fit as $one) { if (is_array($one)) { $n += (int) ($one['quantity'] ?? 0); } }
+                $fpPieces[$fs->id] = $n;
+            }
+            foreach (array_keys($prevStageDays['formatted']) as $sid) { $prevFormattedPcs += (int) ($fpPieces[$sid] ?? 0); }
+            foreach (array_keys($prevStageDays['printed']) as $sid) { $prevPrintedPcs += (int) ($fpPieces[$sid] ?? 0); }
+        }
+        $diffFormatted    = $mkDelta($formattedTotal14, $prevFormattedOrders);
+        $diffFormattedPcs = $mkDelta($formattedPcsTotal14, $prevFormattedPcs);
+        $diffPrinted      = $mkDelta($printedTotal14, $prevPrintedOrders);
+        $diffPrintedPcs   = $mkDelta($printedPcsTotal14, $prevPrintedPcs);
+
+        // Today vs yesterday (para sa "Released/Formatted/Printed Today" tiles)
+        $diffReleasedToday    = $mkDelta($releasedToday, $releasedYesterday);
+        $diffFormattedToday   = $mkDelta($formattedToday, $formattedYesterday);
+        $diffPrintedToday     = $mkDelta($printedToday, $printedYesterday);
+        // Comparison label para sa tooltip / legend
+        $cmpPeriodText = $curStart->format('M d') . '–' . $curEnd->format('M d') . ' vs ' . $prevLabel;
+
+
         // ---- Stage Timing (Andrew 2026-09-18): gaano katagal ang bawat production stage ----
         // Read-only mula sa ga_assignment_logs; exclusive sa dept scope (Class=4) para sa prod manager.
         $stageDeptId = $activeDeptId ?: ($isProdManager ? 4 : null);
@@ -16262,13 +16431,15 @@ SQL;
 
         return view('production.tracking', compact(
             'totalOrders', 'totalRevenue', 'archivedCount', 'totalCollectible', 'totalPaidAmount', 'collectibleOrders', 'pendingVerificationAmount',
-            'diffOrders', 'diffRevenue',
+            'diffOrders', 'diffRevenue', 'diffReleased', 'diffReleasedPcs', 'diffFormatted', 'diffFormattedPcs',
+            'diffPrinted', 'diffPrintedPcs', 'diffReleasedToday', 'diffFormattedToday', 'diffPrintedToday',
+            'cmpPeriodText', 'periodLabel', 'curStart', 'curEnd', 'prevStart', 'prevEnd',
             'kanbanCounts', 'kanbanLabels', 'kanbanTotal',
             'stageCounts', 'delayedCount', 'prioCount', 'dueCount', 'upcomingDue', 'overdueDue',
             'openFeedbackCount', 'backjobCount', 'pendingChanges', 'pendingAddons',
             'recentSales', 'isProdManager', 'filters',
             'allowedDepts', 'activeDept', 'deptLabels', 'deptLocked',
-            'trendLabels', 'trendOrders', 'trendRevenue',
+            'trendLabels', 'trendOrders', 'trendRevenue', 'prevTrendOrders', 'prevTrendRevenue',
             'pieLabels', 'pieValues', 'pieColors',
             'stageLabels', 'stageValues',
             'productMap', 'totalProductPcs', 'topProductNames', 'topProductPcs',
