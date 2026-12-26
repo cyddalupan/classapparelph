@@ -15598,7 +15598,9 @@ SQL;
             $curEnd   = now()->endOfDay();
             $periodLabel = '7d';
         }
-        $periodDays = max($curStart->diffInDays($curEnd) + 1, 1);
+        // Bilang ng ARAW sa current window (integer!). Dati float ang diffInDays (+1) at
+        // humahaba ng isang araw ang previous window (Dec 16–27 vs Dec 03–15 = 13 araw).
+        $periodDays = max((int) $curStart->diffInDays($curEnd->copy()->startOfDay()) + 1, 1);
         // Previous window: same length, immediately before the current one.
         $prevEnd   = $curStart->copy()->subDay()->endOfDay();
         $prevStart = $prevEnd->copy()->subDays($periodDays - 1)->startOfDay();
