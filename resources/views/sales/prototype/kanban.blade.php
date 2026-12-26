@@ -224,9 +224,28 @@
         display: inline-block;
         margin-bottom: 6px;
     }
+    /* ===== Kanban header + counting strip (Andrew 2026-12-26) ===== */
+    .kb-header { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin:4px 0 12px; }
+    .kb-header h2 { font-size:1.25rem; font-weight:700; color:#1e293b; margin:0; display:flex; align-items:center; gap:.5rem; flex-wrap:wrap; }
+    .kb-header h2 i { color:#6f42c1; }
+    .kb-header-dept { font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.3px; color:#6f42c1; background:#f3effb; border:1px solid #e2d9f3; border-radius:999px; padding:2px 10px; }
+    .kb-header-sub { font-size:.78rem; color:#64748b; margin-top:4px; }
+    .kb-header-right { display:flex; gap:8px; align-items:center; }
+    .kb-stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px; margin-bottom:12px; }
+    .kb-stat { background:#fff; border:1px solid #e3e6ea; border-left:4px solid #cbd5e1; border-radius:10px; padding:10px 12px; box-shadow:0 1px 3px rgba(0,0,0,.05); }
+    .kb-stat.warn { border-left-color:#f0a020; }
+    .kb-stat.danger { border-left-color:#dc3545; }
+    .kb-stat-label { font-size:.68rem; font-weight:700; text-transform:uppercase; letter-spacing:.3px; color:#64748b; display:flex; align-items:center; gap:6px; }
+    .kb-stat-val { font-size:1.15rem; font-weight:800; color:#1e293b; line-height:1.25; margin-top:2px; }
+    .kb-stat-sub { font-size:.68rem; color:#94a3b8; margin-top:2px; }
+    .kb-trend { font-size:.62rem; font-weight:800; padding:1px 6px; border-radius:999px; text-transform:none; letter-spacing:0; }
+    .kb-trend.up { background:#e6f4ea; color:#059669; }
+    .kb-trend.down { background:#fde8e8; color:#dc3545; }
+    .kb-trend.flat { background:#f1f5f9; color:#64748b; }
+    .kb-trend.new { background:#eef2ff; color:#4338ca; }
     .department-tabs {
         display: flex;
-        gap: 8px;
+        gap:8px;
         padding: 16px 0 0;
         overflow-x: auto;
         border-bottom: 1px solid #dee2e6;
@@ -586,14 +605,85 @@
 
 @section('content')
 <div class="container-fluid px-4">
-    <!-- Archive Link (top-right) — CEO (admin) & COO only; managers hanggang DONE lang -->
-    <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
-        @if(auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isCoo()))
-        <a href="{{ route('sales.prototype.archived') }}" class="btn btn-sm btn-outline-secondary" style="border-radius:8px;font-weight:600;">
-            📦 Archive <span class="badge bg-secondary ms-1" id="archiveCountBadge">{{ $archivedCount ?? 0 }}</span>
-        </a>
+    {{-- ===== KANBAN HEADER (Andrew 2026-12-26) — title + live counting ===== --}}
+    <div id="kbHeaderWrap">
+    @php
+        $kbDeptDisplay = [
+            'all' => 'All Departments', 'iprint' => 'iPrint', 'consol' => 'Consol',
+            'cinco' => 'Cinco', 'class' => 'Class', 'mto' => 'Made to Order', 'other' => 'Other',
+        ];
+        $kbDeltaBadge = function ($d) {
+            if (!is_array($d)) return '';
+            if (!empty($d['no_baseline'])) return '<span class="kb-trend new">✦ new</span>';
+            $p = $d['pct'] ?? null;
+            if ($p === null) return '';
+            $c = $p > 0 ? 'up' : ($p < 0 ? 'down' : 'flat');
+            $a = $p > 0 ? '▲' : ($p < 0 ? '▼' : '■');
+            return '<span class="kb-trend ' . $c . '" title="Ngayong linggo: ' . $d['cur'] . ' vs nakaraang linggo: ' . $d['prev'] . '">' . $a . ' ' . abs($p) . '%</span>';
+        };
+    @endphp
+    <div class="kb-header">
+        <div class="kb-header-left">
+            <h2><i class="fas fa-columns"></i> Kanban Board
+                <span class="kb-header-dept">{{ $kbDeptDisplay[$activeDept] ?? ucfirst($activeDept) }}</span>
+            </h2>
+            <div class="kb-header-sub">Aktibong orders sa board (walang archived). I-drag ang card para ilipat ng stage.</div>
+        </div>
+        <div class="kb-header-right">
+            @if(auth()->user() && (auth()->user()->isAdmin() || auth()->user()->isCoo()))
+            <a href="{{ route('sales.prototype.archived') }}" class="btn btn-sm btn-outline-secondary" style="border-radius:8px;font-weight:600;">
+                📦 Archive <span class="badge bg-secondary ms-1" id="archiveCountBadge">{{ $archivedCount ?? 0 }}</span>
+            </a>
+            @endif
+        </div>
+    </div>
+
+    {{-- Counting strip — lahat nabibilang na, read-only --}}
+    <div class="kb-stats">
+        <div class="kb-stat">
+            <div class="kb-stat-label">Total Cards</div>
+            <div class="kb-stat-val">{{ number_format($kbTotal ?? 0) }}</div>
+            <div class="kb-stat-sub">{{ number_format($kbPieces ?? 0) }} pcs total</div>
+        </div>
+        <div class="kb-stat">
+            <div class="kb-stat-label">Total Value</div>
+            <div class="kb-stat-val">₱{{ number_format($kbTotalValue ?? 0, 2) }}</div>
+            <div class="kb-stat-sub">Sum ng active cards</div>
+        </div>
+        <div class="kb-stat">
+            <div class="kb-stat-label">New This Week {!! $kbDeltaBadge($kbWeekDelta ?? null) !!}</div>
+            <div class="kb-stat-val">{{ number_format($kbWeekDelta['cur'] ?? 0) }}</div>
+            <div class="kb-stat-sub">vs {{ number_format($kbWeekDelta['prev'] ?? 0) }} last week</div>
+        </div>
+        <div class="kb-stat {{ ($kbPriority ?? 0) ? 'warn' : '' }}">
+            <div class="kb-stat-label">Priority</div>
+            <div class="kb-stat-val">{{ number_format($kbPriority ?? 0) }}</div>
+            <div class="kb-stat-sub">Naka-flag na priority</div>
+        </div>
+        <div class="kb-stat {{ ($kbDelayed ?? 0) ? 'danger' : '' }}">
+            <div class="kb-stat-label">Delayed</div>
+            <div class="kb-stat-val">{{ number_format($kbDelayed ?? 0) }}</div>
+            <div class="kb-stat-sub">Marked delayed</div>
+        </div>
+        <div class="kb-stat {{ ($kbOverdue ?? 0) ? 'danger' : '' }}">
+            <div class="kb-stat-label">Overdue</div>
+            <div class="kb-stat-val">{{ number_format($kbOverdue ?? 0) }}</div>
+            <div class="kb-stat-sub">{{ ($kbDueSoon ?? 0) > 0 ? number_format($kbDueSoon) . ' nakatakdang due pa' : (($kbOverdue ?? 0) > 0 ? 'Lahat may lumipas na due date' : 'Walang due date') }}</div>
+        </div>
+        <div class="kb-stat {{ ($kbBalanceCount ?? 0) ? 'warn' : '' }}">
+            <div class="kb-stat-label">May Balance</div>
+            <div class="kb-stat-val">{{ number_format($kbBalanceCount ?? 0) }}</div>
+            <div class="kb-stat-sub">₱{{ number_format($kbBalanceTotal ?? 0, 2) }} natitira</div>
+        </div>
+        @if(auth()->user() && auth()->user()->isManager())
+        <div class="kb-stat {{ ($kbPendingAddonsHdr ?? 0) ? 'warn' : '' }}">
+            <div class="kb-stat-label">Pending Add-ons</div>
+            <div class="kb-stat-val">{{ number_format($kbPendingAddonsHdr ?? 0) }}</div>
+            <div class="kb-stat-sub">Naghihintay ng approval</div>
+        </div>
         @endif
     </div>
+    </div>{{-- /kbHeaderWrap --}}
 
     <!-- Department Tabs (AJAX) -->
     <div class="department-tabs">
@@ -1464,6 +1554,14 @@ window.psCanVerify = {{ $__canVerifyBj ? 'true' : 'false' }};
                 var newBoard = doc.getElementById('kanbanBoard');
                 if (newBoard) {
                     board.innerHTML = newBoard.innerHTML;
+                }
+                // Refresh header + counting strip (Andrew 2026-12-26) para sumabay sa dept
+                var newHdr = doc.getElementById('kbHeaderWrap');
+                var curHdr = document.getElementById('kbHeaderWrap');
+                if (newHdr && curHdr) {
+                    curHdr.innerHTML = newHdr.innerHTML;
+                    // Scripts inside the wrapper (if any) get re-run by the board handler below;
+                    // wala namang script sa header, plain markup lang.
                 }
                 // Update page title
                 var newTitle = doc.querySelector('title');

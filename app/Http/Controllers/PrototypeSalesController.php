@@ -5972,6 +5972,44 @@ $services = json_decode($sale->services, true);
             $freebieDoneSaleIds = $fbDone->map(fn($id) => (int) $id)->unique()->values()->all();
         }
 
+        // ---- Kanban header counters (Andrew 2026-12-26) ----
+        // Read-only aggregates mula sa NAKA-LOAD nang cards (walang bagong query maliban sa
+        // week comparison) para sa header strip + long-term analysis.
+        $kbTotal = $sales->count();
+        $kbPriority = $sales->filter(fn ($s) => !empty($s->priority) && (int) $s->priority > 0)->count();
+        $kbDelayed = $sales->filter(fn ($s) => (int) ($s->is_delayed ?? 0) === 1)->count();
+        $today = now()->startOfDay();
+        $kbOverdue = $sales->filter(fn ($s) => $s->needed_by && \Illuminate\Support\Carbon::parse($s->needed_by)->lt($today))->count();
+        $kbDueSoon = $sales->filter(fn ($s) => $s->needed_by && \Illuminate\Support\Carbon::parse($s->needed_by)->gte($today))->count();
+        $kbTotalValue = (float) $sales->sum('total_amount');
+        $kbBalanceCount = $sales->filter(fn ($s) => ($s->balance_due_computed ?? 0) > 0.009)->count();
+        $kbBalanceTotal = (float) $sales->sum(fn ($s) => max((float) ($s->balance_due_computed ?? 0), 0));
+        $kbPendingAddonsHdr = $pendingAddonCount ?? 0;
+        // Total pieces sa visible cards (mula sa services JSON)
+        $kbPieces = 0;
+        foreach ($sales as $ks) {
+            $kit = $ks->services;
+            if (is_string($kit)) $kit = json_decode($kit, true) ?: [];
+            if (!is_array($kit)) continue;
+            foreach ($kit as $one) { if (is_array($one)) { $kbPieces += (int) ($one['quantity'] ?? 0); } }
+        }
+        // Week comparison: bagong cards ngayong linggo vs nakaraang linggo (same scope, created_at)
+        $wkStart = now()->subDays(6)->startOfDay();
+        $prevWkStart = $wkStart->copy()->subDays(7);
+        $wkQuery = \App\Models\PrototypeSale::query()
+            ->whereIn('status', ['confirmed', 'in_production', 'pending', 'completed'])
+            ->whereNull('archived_at')
+            ->where('created_at', '>=', $prevWkStart);
+        if (!$showAll) { $wkQuery->where('department_id', $deptCodeMap[$activeDept]); }
+        if (!$user || (!$user->isAdmin() && !$user->isCoo() && !$user->isClassScoped() && !$user->isKanbanReadOnlySlip())) {
+            $wkQuery->where('sales_agent_id', $user ? $user->id : null);
+        }
+        $wkSales = $wkQuery->get(['id', 'created_at', 'total_amount']);
+        $thisWeek = $wkSales->filter(fn ($w) => $w->created_at && $w->created_at->gte($wkStart))->count();
+        $lastWeek = $wkSales->filter(fn ($w) => $w->created_at && $w->created_at->lt($wkStart))->count();
+        $wkPct = $lastWeek > 0 ? (int) round((($thisWeek - $lastWeek) / $lastWeek) * 100) : null;
+        $kbWeekDelta = ['cur' => $thisWeek, 'prev' => $lastWeek, 'pct' => $wkPct, 'no_baseline' => ($lastWeek == 0 && $thisWeek > 0)];
+
         // Phase 3: pending Class overload approvals (visible to managers/COO)
         // NOTE: Panel is now on the Manager Order List header button + modal, hindi na sa kanban.
 
@@ -5979,7 +6017,9 @@ $services = json_decode($sale->services, true);
             'columns', 'activeDept', 'allowedDepts', 'kanbanLabels', 'kanbanOrder',
             'showAll', 'departmentLabels', 'departmentColors', 'approvedAdditions',
             'canOverride', 'pendingAddonSaleIds', 'pendingAddonCount', 'archivedCount',
-            'damageSaleIds', 'freebiePendingSaleIds', 'freebieOpenSaleIds', 'freebieDoneSaleIds'
+            'damageSaleIds', 'freebiePendingSaleIds', 'freebieOpenSaleIds', 'freebieDoneSaleIds',
+            'kbTotal', 'kbPriority', 'kbDelayed', 'kbOverdue', 'kbDueSoon', 'kbTotalValue',
+            'kbBalanceCount', 'kbBalanceTotal', 'kbPieces', 'kbWeekDelta'
         ));
     }
 
