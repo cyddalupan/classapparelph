@@ -3001,6 +3001,25 @@ public function details(Request $request, string $id)
         }
         $all = $allQuery->get();
 
+        // Agent filter (Andrew 2026-12-26): i-filter sa recipient (to_user_id) ang buong dashboard.
+        // Default = lahat (walang filter) para hindi magbago ang hitsura/datos ng dashboard.
+        $agentFilter = $request->query('agent');
+        $agentFilter = ($agentFilter === null || $agentFilter === '') ? null : (int) $agentFilter;
+        if ($agentFilter !== null && $agentFilter <= 0) {
+            $agentFilter = null;
+        }
+        // Mga agent na pwedeng piliin: mga recipient na may feedback (scoped) + lahat ng sales/artist/ga users.
+        $agentOptions = $all->whereNotNull('to_user_id')
+            ->map(fn ($f) => $f->toUser)
+            ->filter()
+            ->unique('id')
+            ->sortBy('display_label')
+            ->values();
+
+        if ($agentFilter !== null) {
+            $all = $all->where('to_user_id', $agentFilter)->values();
+        }
+
         $from = $days > 0 ? now()->subDays($days - 1)->startOfDay() : null;
 
         // Feedback inside the selected window (all rows when $days === 0)
@@ -3072,7 +3091,8 @@ public function details(Request $request, string $id)
         return view('sales.prototype.production-feedback-dashboard', compact(
             'days', 'total', 'open', 'acknowledged', 'resolved', 'resolveRate',
             'categoryBreakdown', 'topCategory', 'agentStats', 'trend',
-            'avgResolveHours', 'oldestOpen', 'recent', 'isProdManager'
+            'avgResolveHours', 'oldestOpen', 'recent', 'isProdManager',
+            'agentFilter', 'agentOptions'
         ));
     }
 

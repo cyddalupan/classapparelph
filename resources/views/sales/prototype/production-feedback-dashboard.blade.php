@@ -101,10 +101,26 @@
     <div class="d-flex gap-2 mb-3 flex-wrap align-items-center">
         <span class="text-muted small fw-semibold me-1">Panahon:</span>
         @foreach([7 => 'Last 7 days', 30 => 'Last 30 days', 90 => 'Last 90 days', 0 => 'All time'] as $d => $label)
-        <a href="{{ route('sales.prototype.production-feedback.dashboard', ['days' => $d]) }}"
+        <a href="{{ route('sales.prototype.production-feedback.dashboard', array_filter(['days' => $d, 'agent' => $agentFilter])) }}"
            class="stat-pill text-decoration-none"
            style="padding:6px 14px;border-radius:20px;font-size:12.5px;font-weight:600;background:{{ (int)$days === $d ? '#d97706' : '#f1f5f9' }};color:{{ (int)$days === $d ? '#fff' : '#334155' }};">{{ $label }}</a>
         @endforeach
+
+        {{-- Agent filter (Andrew 2026-12-26) — recipient ng feedback; default = lahat --}}
+        <form method="GET" action="{{ route('sales.prototype.production-feedback.dashboard') }}" class="d-flex align-items-center gap-2 ms-auto">
+            <input type="hidden" name="days" value="{{ (int)$days }}">
+            <label for="pfdAgentFilter" class="text-muted small fw-semibold mb-0">Agent:</label>
+            <select id="pfdAgentFilter" name="agent" class="form-select form-select-sm" style="width:auto;min-width:190px;" onchange="this.form.submit()">
+                <option value="">All agents</option>
+                @foreach($agentOptions as $opt)
+                    <option value="{{ $opt->id }}" @selected((int)$agentFilter === (int)$opt->id)>{{ $opt->display_label }}</option>
+                @endforeach
+            </select>
+            <noscript><button type="submit" class="btn btn-sm btn-outline-secondary">Filter</button></noscript>
+            @if($agentFilter !== null)
+                <a href="{{ route('sales.prototype.production-feedback.dashboard', ['days' => (int)$days]) }}" class="text-decoration-none small">Clear</a>
+            @endif
+        </form>
     </div>
 
     {{-- KPI cards --}}
