@@ -2274,10 +2274,11 @@ public function details(Request $request, string $id)
         $summary = $this->generateChangeSummary($servicesBefore, $servicesAfter);
         
         // Save the pending change
+        [$__sbJson, $__saJson] = $this->encodeChangeServices($servicesBefore, $servicesAfter, (int) $id);
         $changeId = \DB::table('prototype_sale_changes')->insertGetId([
             'sale_id' => $id,
-            'services_before' => json_encode($servicesBefore),
-            'services_after' => json_encode($servicesAfter),
+            'services_before' => $__sbJson,
+            'services_after' => $__saJson,
             'total_before' => $totalBefore,
             'total_after' => $totalAfter,
             'deposit_before' => $sale->deposit_paid,
@@ -3975,10 +3976,11 @@ public function details(Request $request, string $id)
 
         // Save as pending change request (like submitChange)
         $user = auth()->user();
+        [$__sbJson, $__saJson] = $this->encodeChangeServices($servicesBefore, $servicesAfter, (int) $id);
         $changeId = \DB::table('prototype_sale_changes')->insertGetId([
             'sale_id' => $id,
-            'services_before' => json_encode($servicesBefore),
-            'services_after' => json_encode($servicesAfter),
+            'services_before' => $__sbJson,
+            'services_after' => $__saJson,
             'total_before' => $totalBefore,
             'total_after' => $totalAfter,
             'deposit_before' => $sale->deposit_paid ?? 0,
@@ -4293,10 +4295,11 @@ public function details(Request $request, string $id)
         $summary = 'Reprocess: ' . $productName . ' x' . $totalQty . ' (₱' . number_format($itemTotal, 2) . ') — old total: ₱' . number_format($totalBefore, 2);
 
         $user = auth()->user();
+        [$__sbJson, $__saJson] = $this->encodeChangeServices($servicesBefore, $servicesAfter, (int) $id);
         $changeId = \DB::table('prototype_sale_changes')->insertGetId([
             'sale_id' => $id,
-            'services_before' => json_encode($servicesBefore),
-            'services_after' => json_encode($servicesAfter),
+            'services_before' => $__sbJson,
+            'services_after' => $__saJson,
             'total_before' => $totalBefore,
             'total_after' => $totalAfter,
             'deposit_before' => $sale->deposit_paid ?? 0,
@@ -4965,6 +4968,31 @@ $services = json_decode($sale->services, true);
      * requests (pending or approved). Used when generating a new item id so two
      * concurrent pending requests can't pick the same id (collision bug, #277).
      */
+    /**
+     * I-encode ang services_before/services_after para sa prototype_sale_changes,
+     * pero i-externalize muna ang anumang inline base64 mockup (Andrew 2026-12-27).
+     * Dahilan: may mga row na umabot ng 25MB bawat isa -> kapag kinarga ng page
+     * (kanban, /sales/team) ay na-e-exhaust ang 256MB limit -> 500.
+     * Dito sa write path hinaharangan, para hindi na muling makapasok.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private function encodeChangeServices($servicesBefore, $servicesAfter, int $saleId): array
+    {
+        $before = is_string($servicesBefore) ? $servicesBefore : json_encode($servicesBefore);
+        $after  = is_string($servicesAfter)  ? $servicesAfter  : json_encode($servicesAfter);
+
+        try {
+            [$before] = \App\Support\MockupStorage::externalizeJson($before, $saleId, 'change-before');
+            [$after]  = \App\Support\MockupStorage::externalizeJson($after, $saleId, 'change-after');
+        } catch (\Throwable $e) {
+            // Huwag ipabagsak ang change request kung bigo ang externalize.
+            \Log::warning('encodeChangeServices externalize failed: ' . $e->getMessage(), ['sale_id' => $saleId]);
+        }
+
+        return [(string) $before, (string) $after];
+    }
+
     private function reservedItemIds($saleId): array
     {
         $reserved = [];
