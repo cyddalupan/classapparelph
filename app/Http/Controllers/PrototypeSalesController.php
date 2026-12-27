@@ -5917,17 +5917,20 @@ $services = json_decode($sale->services, true);
         // Determine which sales have approved additional products (via change requests)
         $approvedAdditions = [];
         if ($user && $user->isManager()) {
-            $approvedChanges = \DB::table('prototype_sale_changes')
+            // PERF FIX (Andrew 2026-12-27): dating dito ay kine-load at jinajson_decode ang
+            // services_before / services_after ng LAHAT ng approved change. May mga row na
+            // may inline base64 image (25MB+ each) -> lumalabas na 110MB+ decoded -> na-e-exhaust
+            // ang 256MB memory limit -> 500 sa buong kanban page (managers/admin lang naman
+            // ang dumadaan dito, kaya sila lang ang nag-500).
+            // Solusyon: bilangin sa SQL na lang (JSON_LENGTH) — hindi na idedecode ang laman.
+            $approvedChangeSaleIds = \DB::table('prototype_sale_changes')
                 ->where('status', 'approved')
                 ->whereRaw('JSON_LENGTH(services_after) > JSON_LENGTH(services_before)')
-                ->select('sale_id', 'services_before', 'services_after')
-                ->get();
-            foreach ($approvedChanges as $ac) {
-                $before = json_decode($ac->services_before, true) ?: [];
-                $after = json_decode($ac->services_after, true) ?: [];
-                if (count($after) > count($before)) {
-                    $approvedAdditions[$ac->sale_id] = true;
-                }
+                ->pluck('sale_id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            foreach ($approvedChangeSaleIds as $sid) {
+                $approvedAdditions[$sid] = true;
             }
         }
 
