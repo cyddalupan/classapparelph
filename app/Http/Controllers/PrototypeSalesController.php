@@ -4993,6 +4993,59 @@ $services = json_decode($sale->services, true);
         return [(string) $before, (string) $after];
     }
 
+    /** Synthetic stage-filter value para sa "May Backjob" option (Andrew 2026-12-28). */
+    public const STAGE_FILTER_BACKJOB = '__BACKJOB__';
+
+    /**
+     * Sale IDs na may ACTIVE backjob comment (hindi deleted, hindi pa done/verified).
+     * Kaparehong rule ng $backjobStatusSaleIds sa manager list — iisang basehan.
+     * Read-only; mura (ids lang ang ibinabalik).
+     *
+     * @return array<int>
+     */
+    private function activeBackjobSaleIds(bool $includeFreebie = false): array
+    {
+        $ids = [];
+        $checklists = \App\Models\ProductionChecklist::where(function ($q) {
+            $q->whereNotNull('ga_notes')->where('ga_notes', '!=', '')
+              ->orWhereNotNull('additional_comments')->where('additional_comments', '!=', '')
+              ->orWhereNotNull('product_comments')->where('product_comments', '!=', '');
+        })->get(['sale_id', 'ga_notes', 'additional_comments', 'product_comments']);
+
+        $hasOpen = function ($comments): bool {
+            foreach ((array) $comments as $c) {
+                if (is_array($c) && empty($c['deleted']) && (empty($c['done']) || empty($c['verified']))) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        foreach ($checklists as $chk) {
+            $sid = (int) $chk->sale_id;
+            $hit = $hasOpen(json_decode($chk->ga_notes ?? '', true) ?: []);
+            if (!$hit) {
+                foreach ((array) (json_decode($chk->additional_comments ?? '', true) ?: []) as $comments) {
+                    if ($hasOpen($comments)) { $hit = true; break; }
+                }
+            }
+            if (!$hit) {
+                foreach ((array) (json_decode($chk->product_comments ?? '', true) ?: []) as $comments) {
+                    if ($hasOpen($comments)) { $hit = true; break; }
+                }
+            }
+            if ($hit) { $ids[$sid] = true; }
+        }
+
+        if ($includeFreebie) {
+            foreach (\DB::table('freebie_slips')->where('status', 'open')->pluck('sale_id') as $fs) {
+                $ids[(int) $fs] = true;
+            }
+        }
+
+        return array_keys($ids);
+    }
+
     private function reservedItemIds($saleId): array
     {
         $reserved = [];
@@ -8604,7 +8657,12 @@ $services = json_decode($sale->services, true);
         }
 
         // Production-stage filter — mirrors row data-stage = production_stage ?: statusToStage[kanban]
-        if ($filters['stage'] !== '') {
+        if ($filters['stage'] === self::STAGE_FILTER_BACKJOB) {
+            // (Andrew 2026-12-28) "May Backjob" option — lahat ng stage na may ACTIVE
+            // backjob comment (same rule ng BACKJOB lock/badge sa list).
+            $bjIds = $this->activeBackjobSaleIds(false);
+            $query->whereIn('id', $bjIds ?: [0]);
+        } elseif ($filters['stage'] !== '') {
             $stage = $filters['stage'];
             $kanbanForStage = array_keys(array_filter($statusToStage, fn ($v) => $v === $stage));
             $query->where(function ($w) use ($stage, $kanbanForStage) {

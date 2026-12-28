@@ -740,6 +740,7 @@
         <input type="date" name="date_to" id="dateTo" value="{{ request('date_to') }}" title="Date to" onchange="this.form.submit()" style="min-width:140px;">
         <select name="stage" id="stageFilter" onchange="this.form.submit()" title="Filter by production stage">
             <option value="">All Stages</option>
+            <option value="__BACKJOB__" @selected(request('stage') === '__BACKJOB__')>🔧 May Backjob</option>
             @foreach($prodStageMap as $stageName => $__st)
                 <option value="{{ $stageName }}" @selected(request('stage') === $stageName)>{{ $stageName }}</option>
             @endforeach
@@ -1764,7 +1765,9 @@ function filterTable() {
         
         // Stage filter: row has data-stage attribute
         var rowStage = row.getAttribute('data-stage') || '';
-        var stageMatch = !stage || rowStage === stage;
+        // __BACKJOB__ ay server-side na-filter na (walang data-stage na tumutugma) —
+        // huwag nang i-hide lahat ng rows dito.
+        var stageMatch = !stage || stage === '__BACKJOB__' || rowStage === stage;
         
         // Priority filter: row has data-prio attribute (toggle — show only rows WITH a priority)
         var rowPrio = row.getAttribute('data-prio') || '';
