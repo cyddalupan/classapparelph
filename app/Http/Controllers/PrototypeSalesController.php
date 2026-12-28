@@ -15633,9 +15633,21 @@ SQL;
         // ---- KPI: total orders & revenue (same scope as manager list) ----
         $kpiQuery = \App\Models\PrototypeSale::query();
         $deptFilter($kpiQuery);
-        $kpiSales = $kpiQuery->get(['id', 'total_amount', 'created_at']);
+        $kpiSales = $kpiQuery->get(['id', 'total_amount', 'created_at', 'services']);
         $totalOrders = $kpiSales->count();
         $totalRevenue = $kpiSales->sum('total_amount');
+
+        // ---- TOTAL PCS (Andrew 2026-12-28) ----
+        // Kaparehong rule ng released/formatted/printed pcs: suma ng `quantity` sa services JSON.
+        $pcsOfSale = function ($services) {
+            if (is_string($services)) { $services = json_decode($services, true) ?: []; }
+            if (!is_array($services)) { return 0; }
+            $n = 0;
+            foreach ($services as $one) { if (is_array($one)) { $n += (int) ($one['quantity'] ?? 0); } }
+            return $n;
+        };
+        $totalPcs = 0;
+        foreach ($kpiSales as $ks) { $totalPcs += $pcsOfSale($ks->services); }
 
         // ---- Period comparison (Andrew 2026-12-26) ----
         // Base: kapag may date filter (date_from/date_to) -> yun ang "kasalukuyang panahon",
@@ -15700,19 +15712,23 @@ SQL;
         $scopeOnly($cmpQuery);
         $cmpSales = $cmpQuery->where('created_at', '>=', $prevStart)
             ->where('created_at', '<=', $curEnd)
-            ->get(['id', 'total_amount', 'created_at']);
+            ->get(['id', 'total_amount', 'created_at', 'services']);
         $curOrders = 0; $curRevenue = 0.0; $prevOrders = 0; $prevRevenue = 0.0;
+        $curPcs = 0; $prevPcs = 0;
         foreach ($cmpSales as $cs) {
             $t = $cs->created_at;
             if (!$t) continue;
             if ($t->gte($curStart) && $t->lte($curEnd)) {
                 $curOrders++; $curRevenue += (float) $cs->total_amount;
+                $curPcs += $pcsOfSale($cs->services);
             } elseif ($t->gte($prevStart) && $t->lte($prevEnd)) {
                 $prevOrders++; $prevRevenue += (float) $cs->total_amount;
+                $prevPcs += $pcsOfSale($cs->services);
             }
         }
         $diffOrders  = $mkDelta($curOrders, $prevOrders);
         $diffRevenue = $mkDelta($curRevenue, $prevRevenue, true);
+        $diffPcs     = $mkDelta($curPcs, $prevPcs);
 
         // Pending requests (manager-only) — same windows.
         $diffPendingReqs = null;
@@ -16504,6 +16520,7 @@ SQL;
 
         return view('production.tracking', compact(
             'totalOrders', 'totalRevenue', 'archivedCount', 'totalCollectible', 'totalPaidAmount', 'collectibleOrders', 'pendingVerificationAmount',
+            'totalPcs', 'diffPcs',
             'diffOrders', 'diffRevenue', 'diffReleased', 'diffReleasedPcs', 'diffFormatted', 'diffFormattedPcs',
             'diffPrinted', 'diffPrintedPcs', 'diffReleasedToday', 'diffFormattedToday', 'diffPrintedToday',
             'cmpPeriodText', 'periodLabel', 'curStart', 'curEnd', 'prevStart', 'prevEnd',

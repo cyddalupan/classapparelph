@@ -231,6 +231,20 @@
         </div>
         <div class="kpi-sub">Kasama ang archived</div>
     </div>
+    {{-- TOTAL PCS (Andrew 2026-12-28) — suma ng quantity sa services --}}
+    <div class="kpi-card">
+        <div class="kpi-icon" style="background:#e0f2fe;color:#0284c7;"><i class="fas fa-shirt"></i></div>
+        <div class="kpi-label">Total Pcs</div>
+        <div class="kpi-value kpi-value--delta" style="color:#0284c7;">{{ number_format($totalPcs ?? 0) }}
+            @if(!($diffPcs['no_baseline'] ?? true) && ($diffPcs['pct'] ?? null) !== null)
+                @php $dp = (int) $diffPcs['pct']; @endphp
+                <span class="kpi-delta {{ $dp > 0 ? 'up' : ($dp < 0 ? 'down' : 'flat') }}" title="{{ $cmpPeriodText }} — {{ number_format($diffPcs['cur']) }} vs {{ number_format($diffPcs['prev']) }} pcs">{{ $dp > 0 ? '▲' : ($dp < 0 ? '▼' : '■') }} {{ abs($dp) }}%</span>
+            @elseif($diffPcs['no_baseline'] ?? false)
+                <span class="kpi-delta new" title="Walang baseline sa nakaraang period">✦ new</span>
+            @endif
+        </div>
+        <div class="kpi-sub">{{ number_format($totalOrders) }} order · avg {{ $totalOrders > 0 ? number_format($totalPcs / $totalOrders, 1) : 0 }} pcs/order</div>
+    </div>
     <div class="kpi-card">
         <div class="kpi-icon" style="background:#ecfdf5;color:#059669;"><i class="fas fa-peso-sign"></i></div>
         <div class="kpi-label">Total Revenue</div>
