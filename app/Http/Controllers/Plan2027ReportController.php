@@ -26,7 +26,13 @@ class Plan2027ReportController extends Controller
 
         $data = $this->buildData();
 
-        return view('reports.plan-2027', $data);
+        // (Andrew 2027-01-02) Slideshow ang default view — "pag click ko nalang kita ko".
+        // /p/<token> = slideshow; /p/<token>/full = ang numero-list na bersyon.
+        if ($request->query('view') === 'list') {
+            return view('reports.plan-2027', $data);
+        }
+
+        return view('reports.plan-2027-slides', $data);
     }
 
     /**
