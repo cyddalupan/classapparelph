@@ -32,11 +32,6 @@ Route::get('/warehouse-tv', function () {
     return redirect()->route('production.queue-slideshow', ['per' => 9, 'sec' => 7]);
 })->middleware(['auth'])->name('warehouse.tv');
 
-// (Andrew 2027-01-02) 2027 PLAN REPORT — public pero naka-token ang URL
-// ( /p/<token> ) para hindi kita ang app.classapparelph.com path.
-Route::get('/p/{token}', [App\Http\Controllers\Plan2027ReportController::class, 'show'])
-    ->name('plan2027.report');
-
 Route::get('/dashboard', function () {
     // (2026-12-02, Andrew) Warehouse TV account = slideshow lang. Walang dashboard.
     if (auth()->check() && method_exists(auth()->user(), 'isQueueSlideshowOnly') && auth()->user()->isQueueSlideshowOnly()) {
